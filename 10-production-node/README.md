@@ -1,0 +1,186 @@
+# TTGO LoRa32: presence node
+
+A battery node that watches a room with an **HLK-LD2410S** 24 GHz radar and sends short reports over **LoRa**. For each report period it sends the smallest and the largest distance to a person, and whether the person moved or stood still. It also sends its own health, alerts when the sensor stops working, and updates its firmware over Wi-Fi.
+
+The project is an exercise in a "production-ready" device: version from git, ring log with levels, config with limits and migrations, power-on self-test, a documented radio protocol, and OTA with rollback.
+
+> **Status:** in development. The stages are in [IMPLEMENTATION.md](IMPLEMENTATION.md#development-plan).
+
+## How it works
+
+```mermaid
+flowchart LR
+    S["LD2410S radar"] -->|"UART frames, 2 Hz"| N["TTGO LoRa32<br/>min/max distance,<br/>motion / static"]
+    S -->|"OUT: HIGH = somebody"| N
+    N -->|"LoRa 868.3 MHz<br/>REPORT · HEALTH · ALERT"| R(["any LoRa receiver"])
+    PC["laptop / phone"] -.->|"Wi-Fi AP, only after 'ota ap'"| N
+    PC -.->|"USB serial: commands, log"| N
+```
+
+1. The sensor sends a small frame 2 times per second: state (somebody or nobody) and distance in cm.
+2. While somebody is present, the node collects the smallest and largest distance and whether there was motion or a static person.
+3. At the end of each report period (10 s by default) it sends a **REPORT**. If nobody was there, it sends nothing.
+4. At start-up and every 15 min it sends **HEALTH**: firmware hash, uptime, reboots, self-test result, faults, battery.
+5. When the sensor stops sending frames, it sends an **ALERT** at once.
+
+The radio frames are described in [PROTOCOL.md](PROTOCOL.md).
+
+## Hardware
+
+| Part | Notes |
+|---|---|
+| TTGO LoRa32 v2.1 (T3 v1.6) | ESP32 + SX1276 868 MHz. The onboard OLED is not used |
+| HLK-LD2410S | low power 24 GHz radar, **3.3 V only** |
+| 868 MHz antenna | on the TTGO SMA/IPEX connector |
+
+### Wiring
+
+```
+        TTGO LoRa32 v2.1                  HLK-LD2410S
+      ┌──────────────────┐            ┌──────────────────┐
+      │              3V3 ├────────────┤ 3V3              │
+      │              GND ├────────────┤ GND              │
+      │          GPIO 36 ├────────────┤ OT1  (UART TX)   │
+      │          GPIO 14 ├────────────┤ RX   (UART RX)   │
+      │          GPIO 34 ├────────────┤ OT2  (presence)  │
+      └──────────────────┘            └──────────────────┘
+```
+
+| Signal | ESP32 pin | Notes |
+|---|---|---|
+| Sensor UART TX → ESP RX | GPIO 36 | input only pin |
+| ESP TX → sensor UART RX | GPIO 14 | also SD card `SCK` (keep the slot empty) and JTAG `TMS` |
+| Sensor `OT2` (presence) | GPIO 34 | input only, HIGH = somebody |
+| Battery voltage | GPIO 35 | onboard divider, do not connect anything |
+| SX1276 | 5, 19, 27, 18, 26, 23 | onboard |
+
+Pins are defined in [include/config.h](include/config.h).
+
+### Power
+
+> ⚠️ **Always connect the antenna before you power the board.** The radio can be damaged if it transmits without an antenna.
+
+> ⚠️ **The battery connector (JST) is for one Li-ion/LiPo cell (3.7 V) only.** Never connect 5 V or 9 V to it.
+
+> ⚠️ **The LD2410S takes 3.0–3.6 V.** Connect it to **3V3**, not to 5V.
+
+Without a battery, power the board from USB or with 5 V on the **5V** pin.
+
+### Measured current
+
+Board current at 5 V on the 5V pin, USB disconnected, multimeter in series (mA range ≥ 200 mA). This is the whole board (regulator, charger, USB-UART bridge), not only the ESP32.
+
+| State | Current |
+|---|---|
+| Nobody present, waiting | _TODO_ |
+| Somebody present, collecting | _TODO_ |
+| OTA AP on | _TODO_ |
+| Light sleep (phase 2) | _TODO_ |
+
+Datasheet values for reference: ESP32 at 80 MHz ≈ 20–30 mA, LD2410S 45–446 µA, SX1276 TX ≈ 30–90 mA for ~30 ms per frame.
+
+## Build and flash
+
+Two build environments, one code base:
+
+| Env | Use | Log | Test commands |
+|---|---|---|---|
+| `dev` | on the desk | all levels, default DEBUG, hex of every TX | yes |
+| `prod` | the image that goes out | INFO and higher, default WARN | not compiled |
+
+```sh
+pio run -e dev -t upload
+pio device monitor
+```
+
+The version comes from `git describe` at build time. With uncommitted changes the version gets a `-dirty` suffix. A `prod` build of a dirty tree asks for confirmation; in a non-interactive build it fails unless `ALLOW_DIRTY=1` is set.
+
+Every build also makes `firmware.ota` (the OTA package) next to `firmware.bin` in `.pio/build/<env>/`.
+
+## Console commands
+
+The console is on the USB serial port, 115200 baud. Send `help` for the list.
+
+| Command | What it does | In prod |
+|---|---|---|
+| `version` | firmware version and git hash, build time, hardware, protocol version, serial, uptime, reboots and last reset reason, config version | yes |
+| `log dump [n]` | last `n` lines from the log ring | yes |
+| `config get` | all settings with their limits | yes |
+| `config set <name> <value>` | change one setting; answers `OK old -> new` or `ERR <reason>` | yes |
+| `config reset` | defaults of this firmware; serial number and boot counter stay | yes |
+| `self-test` | runs the power-on self-test again and sends HEALTH | yes |
+| `ota ap [ip]` | starts the OTA Wi-Fi access point, see [OTA update](#ota-update) | yes |
+| `serial set <id>` | sets the device id (`SRC` in frames) | dev only |
+| `sensor raw [on\|off]` | prints every sensor frame | dev only |
+| `post fail <bit>` | makes one self-test block fail at the next boot | dev only |
+| `config ver <n>` | writes a config version into NVS, to test migrations after a reboot | dev only |
+| `config stress` | saves the config in a loop (two values one after the other), to test a power cut during a save | dev only |
+| `crash` | causes a panic, to test the crash path | dev only |
+
+Example:
+
+```
+> config set report_period_s 5
+ERR range: report_period_s must be 10..3600
+> config set report_period_s 30
+OK report_period_s 10 -> 30 (applied, saved)
+```
+
+### Settings
+
+| Name | Limits | Default | Applied |
+|---|---|---|---|
+| `report_period_s` | 10..3600 | 10 | at once |
+| `check_period_s` | 60..600 | 60 | at once |
+| `health_period_min` | 1..1440 | 15 | at once |
+| `tx_power_dbm` | 2..14 | 14 | at once |
+| `log_level` | 0..5 | dev 4, prod 2 | at once |
+| `sensor_lost_s` | 2..60 | 5 | at once |
+| `sensor_max_gate` | 1..16 (~0.7 m per gate) | 8 | written to the sensor |
+| `sensor_delay_s` | 10..120 | 10 | written to the sensor |
+| `sensor_rate_dhz` | 5..80 (0.1 Hz) | 20 | written to the sensor |
+
+## OTA update
+
+1. Build the new image: `pio run -e prod`. The package is `.pio/build/prod/firmware.ota`.
+2. In the console: `ota ap` (or `ota ap 10.0.0.1` for another address).
+3. Connect the laptop or phone to the Wi-Fi network `PRS-<serial>-OTA`. It has no password.
+4. Open `http://192.168.4.1` (or the address from step 2), choose `firmware.ota`, upload.
+5. The node checks the package header (board, size), writes the image to the free slot, checks the SHA-256 and reboots.
+6. The new image must pass the self-test, get a sensor frame and send one radio frame in 60 s. If it does not, the node goes back to the old image and sends ALERT `OTA_ROLLBACK`.
+7. Check the result with `version`.
+
+The access point turns off after 5 min without an upload.
+
+## Check the radio without a receiver
+
+- The `dev` log prints every frame in hex, for example `TX REPORT seq=12 17B: 50 01 01 …`.
+- Decode a line: `python3 bin/decode.py "50 01 01 29 00 0C 00 03 55 00 56 01 46 0A 00 C1 30"`.
+- With an RTL-SDR and SDR++ at 868.3 MHz you see a ~250 kHz burst for every frame, and three bursts for an ALERT.
+
+## Known limits
+
+- **Firmware images are not signed.** SHA-256 proves that the image arrived complete, not who made it. Anybody near the open access point during the 5 min window can upload an image.
+- **The radio frames have no encryption and no authentication**, see [PROTOCOL.md](PROTOCOL.md#security).
+- **No ACK:** the radio link is one way, a lost REPORT is not sent again.
+- **Older firmware is accepted** by OTA (no anti-rollback).
+- **The radar distance has ±0.35 m accuracy.**
+
+## Code structure
+
+Three layers, dependencies only go down (see [ARCH_GUIDE.md](../ARCH_GUIDE.md)). The details are in [IMPLEMENTATION.md](IMPLEMENTATION.md).
+
+| Path | What it does |
+|---|---|
+| [src/main.cpp](src/main.cpp) | start-up order, creates the objects and tasks, then deletes its own task |
+| `src/app/` | `App` task, the only owner of the device state; `PresenceStats` |
+| `src/services/` | log, console, config, self-test, radio link, OTA, boot info |
+| `src/drivers/` | LD2410S, SX1276, battery ADC, NVS |
+| `src/proto/` | radio frame and OTA package formats |
+| `bin/` | build scripts (`git_version.py`, `make_ota.py`) and `decode.py` |
+
+## References
+
+- HLK-LD2410S [user manual V1.2](https://www.tinytronics.nl/product_files/006002_HLK-LD2410S_datasheet.pdf) and [serial communication protocol V1.00](https://www.tinytronics.nl/product_files/006002_HLK-LD2410S%20serial%20communication%20protocol-V1.00.pdf) (Tinytronics)
+- [RadioLib](https://github.com/jgromes/RadioLib)
+- [ESP-IDF OTA and app rollback](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/ota.html)
