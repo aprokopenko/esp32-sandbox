@@ -25,11 +25,13 @@ The same style as [09-watchdog](../09-watchdog): three layers, `namespace driver
  app/          App (task): the only owner of DeviceState
                PresenceStats: pure logic, min/max, motion/static, presence %, no hardware
    ↓
- services/     Log · Console · ConfigStore · SelfTest · Link · Ota · OtaAp · BootInfo
+ services/     Console · ConfigStore · SelfTest · Link · Ota · OtaAp · BootInfo
    ↓
  drivers/      PresenceSensor ← Ld2410s (UART1, OUT pin)
                Radio          ← Sx1276Radio (RadioLib, SPI, DIO0)
                Battery (ADC) · NvsStore
+   ↓
+ core/         Log: infrastructure, used by every layer
 
  proto/        packet.{h,cpp}: frame, CRC-16, payload structs
                ota_package.h: firmware.ota header
@@ -37,13 +39,15 @@ The same style as [09-watchdog](../09-watchdog): three layers, `namespace driver
 
 Check with grep: no "report", "alert" or "period" in `drivers/`; no `Serial1`, pin numbers or RadioLib in `app/`.
 
+`core/` is not a service: it knows no domain and no hardware, it only takes text lines. Every layer can use it, and the rule "dependencies only go down" still holds, because `core/` is below the drivers. It is the same place that `esp_log` has in ESP-IDF.
+
 | Module | Layer | Responsibility |
 |---|---|---|
 | `Ld2410s` | driver | UART1 at 115200, frame parser, sensor commands, own task. Gives frames `{t_ms, state, dist_cm}` through a callback |
 | `Sx1276Radio` | driver | RadioLib init, `send(bytes)`, CAD, sleep, version register, DIO0 "TX done" callback |
 | `Battery` | driver | ADC on GPIO 35, voltage in mV, "no battery" detection |
 | `NvsStore` | driver | blob get/set per namespace |
-| `Log` | service | ring of log records, levels, tags, `log` task as the only writer to `Serial` |
+| `Log` | core | ring of log records, levels, tags, `log` task as the only writer to `Serial` |
 | `Console` | service | reads lines from UART0, command table, dev-only commands behind `#if` |
 | `ConfigStore` | service | config blob, limits table, get/set/reset, migrations, `ConfigChanged` event |
 | `SelfTest` | service | POST table, returns the bit mask |
