@@ -66,12 +66,14 @@ private:
   static inline LogLevel _level = LogLevel::Info;
   static inline portMUX_TYPE _lock = portMUX_INITIALIZER_UNLOCKED;  // short critical section around _head / _printed
   static inline TaskHandle_t _task = nullptr;
-  static inline int32_t _dumpRequest = -1;
+  static inline volatile int32_t _dumpRequest = -1;
 
   static void taskEntry(void *arg);
   static void task();                          // waits on a notify, prints new records
   static void printRecord(const Record &r);    // the only place that writes to Serial
   static void printDump(uint16_t n);
+  static void printDropped(uint32_t lost, uint32_t total);
+  static void readSlot(uint32_t pos, Record &out);  // copy of _ring[pos % RING_SIZE] under lock
   static const char *levelName(LogLevel lvl);
 };
 

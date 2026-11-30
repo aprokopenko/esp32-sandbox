@@ -85,15 +85,21 @@ Two build environments, one code base:
 
 | Env | Use | Log | Test commands |
 |---|---|---|---|
-| `dev` | on the desk | all levels, default DEBUG, hex of every TX | yes |
-| `prod` | the image that goes out | INFO and higher, default WARN | not compiled |
+| `ttgo-lora32-dev` (default) | on the desk | all levels, default DEBUG, hex of every TX | yes |
+| `ttgo-lora32-prod` | the image that goes out | INFO and higher, default WARN | not compiled |
 
 ```sh
-pio run -e dev -t upload
+pio run -e ttgo-lora32-dev -t upload
 pio device monitor
 ```
 
-The version comes from `git describe` at build time. With uncommitted changes the version gets a `-dirty` suffix. A `prod` build of a dirty tree asks for confirmation; in a non-interactive build it fails unless `ALLOW_DIRTY=1` is set.
+The version comes from `git describe` at build time. With uncommitted changes the version gets a `-dirty` suffix. A `prod` build of a dirty tree asks for confirmation; in a non-interactive build it fails unless `ALLOW_DIRTY=1` is set:
+
+```sh
+ALLOW_DIRTY=1 pio run -e ttgo-lora32-prod
+```
+
+The partition table is `ota_nofs_4MB.csv`.
 
 Every build also makes `firmware.ota` (the OTA package) next to `firmware.bin` in `.pio/build/<env>/`.
 
@@ -103,8 +109,10 @@ The console is on the USB serial port, 115200 baud. Send `help` for the list.
 
 | Command | What it does | In prod |
 |---|---|---|
+| `help` | list of the commands | yes |
 | `version` | firmware version and git hash, build time, hardware, protocol version, serial, uptime, reboots and last reset reason, config version | yes |
-| `log dump [n]` | last `n` lines from the log ring | yes |
+| `log dump [n]` | last `n` log records from the ring (`0..64`, no `n` or `0` = all). Console answers are not in the dump | yes |
+| `log level [n]` | without `n`: the current log level; `n` = `1..5`: set the runtime log level. Until `config set log_level` (stage 4) | dev only |
 | `config get` | all settings with their limits | yes |
 | `config set <name> <value>` | change one setting; answers `OK old -> new` or `ERR <reason>` | yes |
 | `config reset` | defaults of this firmware; serial number and boot counter stay | yes |
@@ -142,7 +150,7 @@ OK report_period_s 10 -> 30 (applied, saved)
 
 ## OTA update
 
-1. Build the new image: `pio run -e prod`. The package is `.pio/build/prod/firmware.ota`.
+1. Build the new image: `pio run -e ttgo-lora32-prod`. The package is `.pio/build/ttgo-lora32-prod/firmware.ota`.
 2. In the console: `ota ap` (or `ota ap 10.0.0.1` for another address).
 3. Connect the laptop or phone to the Wi-Fi network `PRS-<serial>-OTA`. It has no password.
 4. Open `http://192.168.4.1` (or the address from step 2), choose `firmware.ota`, upload.

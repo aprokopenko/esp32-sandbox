@@ -98,6 +98,7 @@ void Log::taskEntry(void *arg) {
 
 void Log::task() {
   Record r;
+  uint32_t reportedDropped = 0;  // the _dropped value we already told about
 
   for (;;) {
     while (_printed != _head) {
@@ -106,7 +107,13 @@ void Log::task() {
       Record &slot = _ring[_printed % RING_SIZE]; // alias
       r = slot;
       _printed++;
+      uint32_t dropped = _dropped;  // read together with the record: the gap is right before it
       vPortExitCritical(&_lock);
+
+      if (dropped != reportedDropped) {
+        printDropped(dropped - reportedDropped, dropped);
+        reportedDropped = dropped;
+      }
 
       printRecord(r);
     }
@@ -130,30 +137,52 @@ void Log::printRecord(const Record &r) {
   _serial->printf("[%10lu][%s][%s]: %s\n", r.t_ms, levelName(r.lvl), r.tag, r.text);
 }
 
+// Not in the ring: printed at the place of the gap, so it is not in a later dump.
+void Log::printDropped(uint32_t lost, uint32_t total) {
+  _serial->printf("[%10lu][%s][log]: %lu records dropped (total %lu)\n",
+                  millis(), levelName(LogLevel::Warn), lost, total);
+}
+
+void Log::readSlot(uint32_t pos, Record &out) {
+  vPortEnterCritical(&_lock);
+  out = _ring[pos % RING_SIZE];
+  vPortExitCritical(&_lock);
+}
+
 void Log::printDump(uint16_t n) {
   Record r;
-  uint32_t head = _head;
 
+  vPortEnterCritical(&_lock);
+  uint32_t head = _head;
+  vPortExitCritical(&_lock);
+
+  // positions head-available .. head-1 hold valid records
+  uint32_t available = std::min<uint32_t>(head, RING_SIZE);
   if (n == 0) {
     n = RING_SIZE;
   }
-  n = (uint16_t) std::min((uint32_t)n, head > RING_SIZE ? RING_SIZE : head);
 
-  _serial->printf("\n===== LOG: Dump last %u records =====\n", n);
-
-  for (uint16_t i = n; i > 0; i--) {
-    size_t index = (head - i) % RING_SIZE;
-    vPortEnterCritical(&_lock);
-    r = _ring[index];
-    vPortExitCritical(&_lock);
-
-    if (r.lvl == LogLevel::Out) {
-      // skip console answers
-      continue;
+  // 1. walk back from the newest record until n log records (not console answers) are found
+  uint32_t start = head;
+  uint16_t found = 0;
+  while (found < n && head - start < available) {
+    start--;
+    readSlot(start, r);
+    if (r.lvl != LogLevel::Out) {
+      found++;
     }
+  }
 
+  // 2. print them oldest first
+  _serial->printf("===== log dump: last %u records =====\n", found);
+  for (uint32_t pos = start; pos != head; pos++) {
+    readSlot(pos, r);
+    if (r.lvl == LogLevel::Out) {
+      continue;  // skip console answers
+    }
     printRecord(r);
   }
+  _serial->printf("===== log dump: end =====\n");
 }
 
 const char *Log::levelName(LogLevel lvl) {

@@ -65,9 +65,9 @@ Check with grep: no "report", "alert" or "period" in `drivers/`; no `Serial1`, p
 | `link` | 5 | 1 | `txq` queue and DIO0 notify | radio, `SEQ` | yes |
 | `sensor` (in `Ld2410s`) | 4 | 1 | UART1 events (bytes came) | UART1 | yes |
 | `app` | 3 | 1 | `events` queue | `DeviceState` | yes |
-| `console` | 2 | 1 | a line from UART0 RX | UART0 RX | no |
+| `cli_handler` (in `Console`) | 2 | 1 | notify from `Serial.onReceive()` (bytes came on UART0) | UART0 RX | no |
 | `ota_ap` (only while the AP is on) | 2 | 1 | `WebServer.handleClient()` + 2 ms delay | web server | no |
-| `log` | 1 | 1 | notify "ring not empty" | UART0 TX | no |
+| `log_printer` (in `Log`) | 1 | 1 | notify "ring not empty" or "dump" | UART0 TX | no |
 
 - The Wi-Fi stack runs on core 0. Our tasks run on core 1, as in 09.
 - The radio has the highest priority: the CAD window, the TX timeout and DIO0 handling have the tightest timing. Sensor bytes wait safely in the UART driver RX buffer: at 2 Hz × 5 bytes there are minutes of margin.
@@ -194,20 +194,52 @@ The check runs on the `report` timer (while somebody is present) and on the `che
 
 ## Log
 
-- A record is `{t_ms, lvl, tag, text[64]}`. The text is formatted at the call (`vsnprintf`). The ring lives in RAM.
-- Levels: `0 off`, `1 ERROR`, `2 WARN`, `3 INFO`, `4 DEBUG`, `5 TRACE`. Runtime level = `log_level` from config.
-- Compile-time cut: the prod build does not compile `DEBUG` and `TRACE` at all (slide 23: "otherwise they switch on by themselves one day").
-- Tags: `app`, `sens`, `link`, `cfg`, `post`, `ota`, `boot`, `con`.
-- **No logging from an ISR.** An ISR only gives an event to a queue.
-- The `log` task is the only writer to `Serial`. `Serial.setTxBufferSize()` is called before `begin()`, so a write does not wait for the 128-byte hardware FIFO.
-- Console answers go into the same output stream without the level filter, so they work in the prod build too.
-- `log dump [n]` prints the last `n` records from the ring.
+`core::Log` has only static members: there is one log for the whole firmware.
+
+- A record is `{t_ms, lvl, tag[16], text[64]}`. The text is formatted at the call (`vsnprintf`), a longer text is cut. The ring has 64 records and lives in RAM.
+- `_head` and `_printed` count up forever, the slot is `pos % RING_SIZE`. A short critical section (`portMUX`) protects them and the slot copy.
+- Levels: `0 off`, `1 ERROR`, `2 WARN`, `3 INFO`, `4 DEBUG`, `5 TRACE`. One more internal level, `Out`, is for console answers (see below).
+- Tags: `app`, `sens`, `link`, `cfg`, `post`, `ota`, `boot`, `console`, `main`, `log`.
+- **No logging from an ISR.** `vwrite()` returns at once in an ISR. An ISR only gives an event to a queue.
+- The `log_printer` task is the only writer to `Serial`. `Serial.setTxBufferSize()` is called before `begin()`, so a write does not wait for the 128-byte hardware FIFO.
+
+### Two levels: compile and runtime
+
+| Flag | When | What it does | dev / prod |
+|---|---|---|---|
+| `LOG_COMPILE_LEVEL` | build time | a `LOG_x()` above it is not compiled (`do {} while (0)`): no format string in flash, no call | 5 / 3 |
+| `LOG_DEFAULT_LEVEL` | start-up | runtime filter after `Log::begin()`; can change without a new image | 4 / 2 |
+
+- The compile level is the upper limit. A runtime level above it does nothing: `DEBUG` and `TRACE` are not in the prod image at all (slide 23: "otherwise they switch on by themselves one day").
+- The runtime level changes with `log level <n>` (dev). From stage 4 it is `config set log_level`.
+
+### Console answers
+
+- `Log::out()` puts a record with level `Out` into the same ring. It is never filtered and is printed without a prefix, so answers work in the prod build too.
+- `log dump [n]` prints the last `n` log records, oldest first. `Out` records are skipped and not counted, so `log dump 5` gives 5 log records also after console commands.
+
+### Lost records
+
+- When the ring is full before the log task printed a record, the oldest one is lost and `_dropped` grows.
+- The log task reads `_dropped` together with the next record. If it changed, it prints `[W][log]: N records dropped (total M)` before that record, so the line shows where the gap is. This line is not in the ring.
+- `version` shows the total.
 
 ## Console
 
-- The `console` task reads lines from UART0. A command table: `{name, handler, help, devOnly}`. Dev-only rows are inside `#if BUILD_DEV`, so they do not exist in the prod image.
+- `Serial.onReceive()` notifies the `cli_handler` task. The task reads all bytes and builds a line in `_line` (95 chars). A longer line is dropped up to the end of the line, with one `ERR line too long`.
+- A command table: `{name, handler, help}`. A name can have a space (`log dump`). Dev-only rows are inside `#if BUILD_DEV`, so they do not exist in the prod image.
+- All answers go through `Log::out()`. The console never writes to `Serial`.
 - A handler does not touch the device state. It calls a service (for example `ConfigStore.set()`), or puts a `Cmd` event into the `app` queue.
-- Every command answers. Silence never means "accepted" (slide 19).
+- Every command answers: `OK …`, `ERR …` or the data. Silence never means "accepted" (slide 19).
+
+### Arguments
+
+- `dispatch()` finds the command by name (whole words only: `help`, not `helpme`).
+- The rest of the line is split by `strtok_r` on spaces and tabs into `char *argv[MAX_ARGS]` (`MAX_ARGS` = 4). `strtok_r` writes `'\0'` into `_line`, so `argv` points into `_line`. There are no copies.
+- `_line` is a class member and `reset()` runs only after the handler, so the pointers are valid during the whole handler call.
+- More than `MAX_ARGS` arguments → `ERR` with the usage line, the handler is not called.
+- Handler: `void cmdX(uint8_t argc, char *argv[])`. It checks `argc` and the values itself.
+- Numbers: `parseLong()` with `strtol` and `end` / `errno`. `"abc"`, `"12x"` and an overflow are errors (not `0` as with `atoi`). The range check comes before a cast to a smaller type.
 
 ## Config
 
@@ -342,16 +374,31 @@ Checked in the installed framework: `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`, a
 
 | | `dev` | `prod` |
 |---|---|---|
+| Env name | `ttgo-lora32-dev` (default) | `ttgo-lora32-prod` |
 | `build_type` | debug | release |
-| `BUILD_DEV` | 1 | 0 |
-| Log compiled / default level | all / DEBUG | INFO and higher / WARN |
+| `BUILD_DEV` (in `version.h`, from `build_type`) | 1 | 0 |
+| `LOG_COMPILE_LEVEL` / `LOG_DEFAULT_LEVEL` | 5 TRACE / 4 DEBUG | 3 INFO / 2 WARN |
 | TX hex in the log | yes | no |
 | Test commands | yes | not compiled |
 | Dirty tree | `-dirty` suffix | interactive: ask `[y/N]`; not interactive: error unless `ALLOW_DIRTY=1` |
 
 Common settings: `board = ttgo-lora32-v21`, `board_build.f_cpu = 80000000L`, `board_build.partitions = ota_nofs_4MB.csv`, `lib_deps = jgromes/RadioLib`.
 
-`bin/git_version.py` (pre script, as in 06-crash-dump) adds `-D FW_VERSION`, `-D FW_GIT_HASH`, `-D FW_GIT_HASH_U32`, `-D FW_BUILD_UTC`. Nobody writes the version by hand.
+The HLK-LD2410S library is still in `lib_deps` for now. It goes away with our own driver (stage 2).
+
+`bin/git_version.py` (pre script) writes `include/version.h`. Nobody writes the version by hand. The file is in `.gitignore`.
+
+| Define | Value |
+|---|---|
+| `FW_VERSION` | `git describe --tags --always --dirty`, for example `v0.1.0-20-gaa10412-dirty` |
+| `GIT_HASH` | `git rev-parse --short HEAD` |
+| `BUILD_TIME` | local time of the build, `YYYY-MM-DD HH:MM:SS` |
+| `BUILD_ENV` | the PlatformIO env name |
+| `BUILD_DEV` | `0` when `build_type = release`, else `1` |
+
+- The file is written only when its content changed, so a build without changes stays incremental. The content changes when you switch between `dev` and `prod`, so this causes a full rebuild.
+- Stage 8 adds `FW_GIT_HASH_U32` for the OTA header.
+- "Dirty" means changes in this project folder only (`git status --porcelain -- .`).
 
 `bin/make_ota.py` (post script) makes `firmware.ota` next to `firmware.bin`.
 
@@ -400,8 +447,8 @@ Each stage ends with a check on the board.
 
 | # | Stage | Check |
 |---|---|---|
-| 0 | `platformio.ini` (`dev`/`prod`, partitions, 80 MHz) · `bin/git_version.py` · `include/config.h` · `main.cpp` without `loop` | both envs build; the start-up log shows the version with the hash; a dirty `prod` build asks |
-| 1 | `Log` (ring, levels) + `Console` + `version`, `log dump` | levels filter; `version` shows hash, uptime, reset reason |
+| 0 ✅ | `platformio.ini` (`dev`/`prod`, partitions, 80 MHz) · `bin/git_version.py` · `include/config.h` · `main.cpp` without `loop` | both envs build; the start-up log shows the version with the hash; a dirty `prod` build asks |
+| 1 ✅ | `Log` (ring, levels) + `Console` + `help`, `version`, `log dump`, `log level` | levels filter; `version` shows hash, uptime, reset reason (as a number until `BootInfo`) |
 | 2 | **Sensor bench test** (a small sketch) → `Ld2410s` driver (parser, commands, firmware version) + `sensor raw` | the meaning of states 2/3 is known; frames come; the sensor version is in the log |
 | 3 | `App` + `PresenceStats` + `report` timer + TWDT | every 10 s the log shows a REPORT (no radio yet) with min/max and motion/static |
 | 4 | `ConfigStore` v1: get/set/reset, limits, blob in NVS | `ERR` out of range; values survive a reboot; **5A:** power off during `config set` → the old value |
