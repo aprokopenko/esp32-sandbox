@@ -62,13 +62,15 @@ All multi-byte fields are **little-endian**.
 
 | Offset | Size | Field | Type | Description |
 |---|---|---|---|---|
-| 0 | 1 | `flags` | u8 | bit 0: motion was seen · bit 1: a static person was seen · bit 2: values are sampled (sleep between samples) · bits 3–7: 0 |
+| 0 | 1 | `flags` | u8 | bits 0–1: reserved, 0 · bit 2: values are sampled (sleep between samples) · bits 3–7: 0 |
 | 1 | 2 | `dist_min_cm` | u16 | smallest distance in the period, cm |
 | 3 | 2 | `dist_max_cm` | u16 | largest distance in the period, cm |
 | 5 | 1 | `presence_pct` | u8 | part of the period with presence, 0..100 |
 | 6 | 2 | `period_s` | u16 | length of the period, s |
 
 The sensor measures distance in gates of about 0.7 m, with ±0.35 m accuracy. Do not expect centimetre precision.
+
+The sensor reports only "something is there" and the distance to the nearest target: no motion / static information (checked with bench tests, see [docs/LD2410S.md](docs/LD2410S.md#state-values)). Moving machines in the beam also count as presence.
 
 ### HEALTH (`0x02`), 18 bytes
 
@@ -146,7 +148,7 @@ The link is **one way**. The node does not listen for answers, so there is **no 
 A REPORT from node 41, frame number 12:
 
 ```
-50 01 01 29 00 0C 00 03 55 00 56 01 46 0A 00 C1 30
+50 01 01 29 00 0C 00 00 55 00 56 01 46 0A 00 B4 F8
 ```
 
 | Bytes | Field | Value |
@@ -156,12 +158,12 @@ A REPORT from node 41, frame number 12:
 | `01` | TYPE | REPORT |
 | `29 00` | SRC | 41 |
 | `0C 00` | SEQ | 12 |
-| `03` | flags | `0b011`: motion and static person seen |
+| `00` | flags | all 0: continuous values (not sampled) |
 | `55 00` | dist_min_cm | 85 cm |
 | `56 01` | dist_max_cm | 342 cm |
 | `46` | presence_pct | 70 % |
 | `0A 00` | period_s | 10 s |
-| `C1 30` | CRC | `0x30C1` |
+| `B4 F8` | CRC | `0xF8B4` |
 
 More examples for a decoder test:
 
@@ -173,7 +175,7 @@ More examples for a decoder test:
 `bin/decode.py` decodes a hex line from the log and checks the CRC:
 
 ```sh
-python3 bin/decode.py "50 01 01 29 00 0C 00 03 55 00 56 01 46 0A 00 C1 30"
+python3 bin/decode.py "50 01 01 29 00 0C 00 00 55 00 56 01 46 0A 00 B4 F8"
 ```
 
 ## 7. Limits

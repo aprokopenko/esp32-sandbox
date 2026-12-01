@@ -86,8 +86,10 @@ const Console::Command Console::COMMANDS[] = {
   {"help", &Console::cmdHelp, "this list"},
   {"version", &Console::cmdVersion, "firmware, hash, build, uptime, reset reason"},
   {"log dump", &Console::cmdLogDump, "log dump [n]: last n log lines"},
+  {"sensor calib", &Console::cmdSensorCalib, "auto threshold: nobody in the room for 2 min"},
 #if BUILD_DEV
   {"log level", &Console::cmdLogLevel, "log level <0..5>: runtime log level (dev)"},
+  {"sensor raw", &Console::cmdSensorRaw, "sensor raw [on|off]: log every frame (dev)"},
 #endif
 };
 const uint16_t Console::COMMANDS_COUNT = sizeof(COMMANDS) / sizeof(COMMANDS[0]);
@@ -108,6 +110,10 @@ void Console::begin(uint8_t taskPriority, uint8_t taskCore) {
     LOG_E(TAG, "Unable to create CLI handler task. CLI won't be launched!");
     return;
   }
+}
+
+void Console::setSensor(drivers::PresenceSensor &sensor) {
+  _sensor = &sensor;
 }
 
 void Console::notifyRx() {
@@ -213,7 +219,7 @@ void Console::cmdHelp(uint8_t argc, char* argv[]) {
   Log::out("Available commands:");
   // one line per command; a line must fit Log::TEXT_LEN
   for (size_t i = 0; i < COMMANDS_COUNT; i++) {
-    Log::out("  %-10s %s", COMMANDS[i].name, COMMANDS[i].help);
+    Log::out("  %-12s %s", COMMANDS[i].name, COMMANDS[i].help);
   }
 }
 
@@ -249,6 +255,30 @@ void Console::cmdLogDump(uint8_t argc, char* argv[]) {
   Log::dump(n);
 }
 
+void Console::cmdSensorCalib(uint8_t argc, char* argv[]) {
+  if (!_sensor) {
+    Log::out("ERR no sensor");
+    return;
+  }
+  if (argc > 0) {
+    Log::out("ERR usage: sensor calib");
+    return;
+  }
+  if (_sensor->calibrating()) {
+    Log::out("ERR calibration is running");
+    return;
+  }
+
+  // TODO (app): send a Cmd event; app calls calibrate() and re-applies params on Done.
+  // Direct call is safe here: the console task is not the sensor task.
+  if (!_sensor->calibrate(SENSOR_CALIB_SCAN_S)) {
+    Log::out("ERR sensor did not start calibration, see log");
+    return;
+  }
+
+  Log::out("OK calibration started, leave the room for %u s", SENSOR_CALIB_SCAN_S);
+}
+
 #if BUILD_DEV
 void Console::cmdLogLevel(uint8_t argc, char* argv[]) {
   if (argc == 0) {
@@ -269,6 +299,34 @@ void Console::cmdLogLevel(uint8_t argc, char* argv[]) {
 
   Log::setLevel(static_cast<core::LogLevel>(n));
   Log::out("OK Level set.");
+}
+
+void Console::cmdSensorRaw(uint8_t argc, char* argv[]) {
+  // TODO (app): send a Cmd event; app calls setRawLog(). Then Console has no sensor at all.
+  if (!_sensor) {
+    Log::out("ERR no sensor");
+    return;
+  }
+
+  if (argc == 0) {
+    Log::out("sensor raw %s", _sensor->rawLog() ? "on" : "off");
+    return;
+  }
+
+  bool on = false;
+  if (argc == 1 && strcmp(argv[0], "on") == 0) {
+    on = true;
+  } else if (argc == 1 && strcmp(argv[0], "off") == 0) {
+    on = false;
+  } else {
+    Log::out("ERR usage: sensor raw [on|off]");
+    return;
+  }
+
+  bool was = _sensor->rawLog();
+  _sensor->setRawLog(on);
+  // raw lines are DEBUG: they need log level >= 4
+  Log::out("OK sensor raw %s -> %s", was ? "on" : "off", on ? "on" : "off");
 }
 #endif
 

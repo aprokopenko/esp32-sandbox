@@ -23,7 +23,7 @@ The same style as [09-watchdog](../09-watchdog): three layers, `namespace driver
 
 ```
  app/          App (task): the only owner of DeviceState
-               PresenceStats: pure logic, min/max, motion/static, presence %, no hardware
+               PresenceStats: pure logic, min/max, presence %, no hardware
    ↓
  services/     Console · ConfigStore · SelfTest · Link · Ota · OtaAp · BootInfo
    ↓
@@ -43,7 +43,7 @@ Check with grep: no "report", "alert" or "period" in `drivers/`; no `Serial1`, p
 
 | Module | Layer | Responsibility |
 |---|---|---|
-| `Ld2410s` | driver | UART1 at 115200, frame parser, sensor commands, own task. Gives frames `{t_ms, state, dist_cm}` through a callback |
+| `Ld2410s` | driver | UART1 at 115200, frame parser, sensor commands, own task. Gives frames `{t_ms, present, dist_cm}` and auto threshold progress through callbacks |
 | `Sx1276Radio` | driver | RadioLib init, `send(bytes)`, CAD, sleep, version register, DIO0 "TX done" callback |
 | `Battery` | driver | ADC on GPIO 35, voltage in mV, "no battery" detection |
 | `NvsStore` | driver | blob get/set per namespace |
@@ -55,7 +55,7 @@ Check with grep: no "report", "alert" or "period" in `drivers/`; no `Serial1`, p
 | `Ota` | service | takes a byte stream: header checks, write to the free slot, SHA-256, switch |
 | `OtaAp` | service | SoftAP + web server with the upload page, 5 min timeout, feeds `Ota` |
 | `BootInfo` | service | reset reason, boot counter, `ota_pending` and rollback detection |
-| `PresenceStats` | app | min/max distance, motion/static flags, presence time for one period |
+| `PresenceStats` | app | min/max distance, presence time for one period (no motion / static in phase 1) |
 | `App` | app | event loop, timers, decisions, OTA verify |
 
 ### Tasks
@@ -94,7 +94,7 @@ Check with grep: no "report", "alert" or "period" in `drivers/`; no `Serial1`, p
 struct Event {
   EventType_t type;
   uint32_t t_ms;   // monotonic time
-  int32_t val;     // SensorFrame: state << 16 | dist_cm
+  int32_t val;     // SensorFrame: present << 16 | dist_cm; SensorCalib: state << 8 | progress
 };
 ```
 
@@ -129,14 +129,15 @@ When nobody is present, only `check` runs. This is what makes phase 2 possible: 
 
 | Event | Action |
 |---|---|
-| `SensorFrame` | `stats.feed(state, dist)`, `lastFrameMs = t`; first presence in a period → start `report`; sensor was lost → `SENSOR_OK` |
+| `SensorFrame` | `stats.feed(present, dist)`, `lastFrameMs = t`; first presence in a period → start `report`; sensor was lost → `SENSOR_OK` |
 | `PresencePin` | log (phase 2: sleep decisions) |
 | `report` timer | see [Timers](#timers) |
 | `check` timer | see [Timers](#timers) |
 | `ota_verify` timer | not valid yet → `esp_ota_mark_app_invalid_rollback_and_reboot()` |
 | `TxDone` / `TxFailed` | counters, `faultMask` radio bit, `gotTxDone` |
+| `SensorCalib` | counts as "sensor alive"; `Done` → `sensor.apply(params)` → save `applied` with `calibrated`; `Failed` → log |
 | `ConfigChanged` | apply: periods → timers, `tx_power_dbm` → link, sensor params → `sensor.apply()`, `log_level` → log |
-| `Cmd` | `self-test` → POST again + HEALTH; `ota ap [ip]` → `OtaAp.start(ip)` |
+| `Cmd` | `self-test` → POST again + HEALTH; `ota ap [ip]` → `OtaAp.start(ip)`; `sensor calib` → `sensor.calibrate()` |
 | `OtaDone` / `OtaFailed` | log; `OtaDone` → reboot |
 
 ### Start-up
@@ -145,7 +146,8 @@ When nobody is present, only `check` runs. This is what makes phase 2 possible: 
  1. Log.begin()                    ring + log task; from now on everything is logged
  2. BootInfo.begin()               reset reason, boot_count++ (RTC + NVS), ota_pending → maybe OTA_ROLLBACK
  3. ConfigStore.load()             read blob, migrate, validate (bad data → defaults + POST bit)
- 4. Drivers begin                  Ld2410s.begin(params), Sx1276Radio.begin(), Battery.begin()
+ 4. Drivers begin                  Ld2410s.begin() (version, minimal mode), Sx1276Radio.begin(), Battery.begin()
+    Sensor sync                    compare config with `sens/applied` → `sensor.apply(params)` if different
  5. SelfTest.run()                 post_mask: power · nvs · sensor · radio
  6. Queues, tasks app / link / console, watchdog
  7. vTaskDelete(nullptr)
@@ -154,37 +156,61 @@ When nobody is present, only `check` runs. This is what makes phase 2 possible: 
 
 ## Sensor driver
 
-The protocol is from the Hi-Link documents (see [README](README.md#references)). Where the user manual V1.2 and the protocol V1.00 differ, V1.00 wins.
+**How the module works is in [docs/LD2410S.md](docs/LD2410S.md):** wiring, frames, every command with real request and ACK bytes, thresholds, auto threshold, known problems and a checklist. It is a summary of the vendor datasheet and of bench tests with the real module; the datasheet is not exact. This section has only what our driver does with it.
 
-**Frames from the sensor:**
+### Bench test results (stage 2)
 
-| Format | Bytes |
-|---|---|
-| Minimal (factory default) | `6E` `state u8` `dist_cm u16` `62` |
-| Standard (type `0x01`) | `F4 F3 F2 F1` `len u16` `01` `state u8` `dist_cm u16` `2 B reserved` `64 B energy per gate` `F8 F7 F6 F5` |
-| Auto threshold progress (type `0x03`) | `F4 F3 F2 F1` `len u16` `03` `progress u16` `F8 F7 F6 F5` |
-| Command ACK | `FD FC FB FA` `len u16` `cmd \| 0x0100` `status u16` `value …` `04 03 02 01` |
+The module was tested with a bench sketch in several rooms: walking, standing still, sitting, leaving the room, with and without working 3D printers. Short results:
 
-`state`: `0`/`1` = nobody, `2`/`3` = somebody. The documents do not say what the difference between 2 and 3 is. Stage 2 finds it by test.
+- **`farthest gate` must match the room.** With the factory value (12, ~8.4 m) the module looks through the walls and never says "nobody".
+- **Auto threshold is required at every new place.** The factory thresholds are below the far gate background. After auto threshold in the empty room the module reports "nobody" about 17 s after the person left. Thresholds and params stay in the module flash, so it is a one-time step per place.
+- **No motion / static information.** `state` 2 and 3 are both just "somebody"; `state 3` did not come in 2 minutes of standing still. The module reports only **that something is there and the distance to the nearest target**.
+- **Not only people.** Moving machines (3D printers at 1–1.5 m) are "somebody" too, also after auto threshold with them working. The module must be pointed away from them.
+- The distance is the **nearest** target, smoothed, and updated only every ~2 s (frames come at 4 Hz).
+- The datasheet is wrong in some places (version ACK layout, output mode value). Config mode closes ~3 s after the last command.
 
-**Rules for the driver:**
+### Rules for our driver
 
-- **One parser** (byte state machine) for all four frame types. It uses the `len` field, never a fixed size. The two documents give different ACK layouts for the same command, so a fixed size breaks.
-- A command sends its frame and **waits for the ACK with `cmd | 0x0100` from the parser**, with a timeout. A report frame that comes before the ACK does not break anything.
-- Commands work only in config mode: enable config (`0x00FF`) → commands → end config (`0x00FE`).
-- Settings come from our config: farthest gate (`0x05`), unmanned delay (`0x06`), status and distance report rate (`0x02`, `0x0C`). `apply()` writes them at start and after `config set`.
-- At start the driver reads the sensor firmware version (`0x0000`) and logs it. The threshold commands differ between sensor firmware versions.
+- **One parser** (byte state machine) for all frame types. The frame end comes from the length, never from a byte value.
+- **A command = enable config → command(s) → end config**, each one less than 3 s after the previous one. Wait for the ACK with `cmd | 0x0100` from the parser, with a timeout. A report frame before the ACK breaks nothing.
+- **At least 1 s between `end config` (or power-on) and the next `enable config`.** With a shorter gap the module answers the next command only after it gets one more frame. `enterConfig()` waits for the rest of this gap itself.
+- **Check the ACK `cmd` word.** `0x01FF` as the answer to another command = config mode was closed: enter again and repeat once.
+- **Version** = the last 6 bytes of the version ACK. Read it at start and log it.
+- **Output mode:** set minimal at start (auto threshold also returns the module to minimal). Energy per gate is not needed.
+- **Settings from our config:** farthest gate (`0x05`), unmanned delay (`0x06`), status rate (`0x02`). They are written only when they differ from the last written values, see [Settings sync](#settings-sync-with-the-module).
+- **Auto threshold** is an installation step: enable config → `0x0009` → end config at once, then progress frames (type `0x03`) until 100. Nobody in the room for the scan time.
+- **A silent module is a fault**, also when it has power (seen after a wrong auto threshold sequence). `SENSOR_LOST` covers it.
 - No busy waits: the task blocks on UART1 events and timeouts.
+- Hardware: 10 kΩ pull-up on GPIO 36 (sensor TX), see [README](README.md#wiring).
 
-The library `phuongnamzz/HLK-LD2410S` is a useful reference, but it is not used: `begin()` writes hard-coded settings every time (farthest gate 1, about 1 m), commands read fixed-size ACKs with busy waits, and `isMotionDetected()` really means "somebody is present".
+The library `phuongnamzz/HLK-LD2410S` was a useful reference, but it is not used: `begin()` writes hard-coded settings every time (farthest gate 1, about 1 m), commands read fixed-size ACKs with busy waits, and `isMotionDetected()` really means "somebody is present".
 
-### Static detection
+### Presence only
 
-Decided after stage 2:
+The bench tests showed that the module gives no motion / static information (see above). So the node reports **presence only**: `PresenceStats` collects min/max distance and presence time. Motion / static is not part of this project.
 
-- If `state` 2 and 3 separate motion and rest, `PresenceStats` uses it directly.
-- If not, `PresenceStats` decides by itself: somebody is present and the distance stays inside one gate (±0.35 m) for `N` seconds → static.
-- Last option: standard mode (energy per gate) and our own analysis. Only if the first two are not good enough.
+### Settings sync with the module
+
+The module keeps its params and thresholds in its own flash. Writing them at every start is not needed and wears that flash. So the node remembers what it wrote:
+
+- NVS namespace `sens`, key `applied`: one blob `{max_gate, delay_s, rate_dhz, fw_major, fw_minor, fw_patch}`. These are the values written to the module last time, and the module firmware version they were written to.
+- At start and after `ConfigChanged`, `app` compares the config with `applied`. Different (or no record, or another module firmware version) → `sensor.apply(params)` → on success save the new `applied`. Same → nothing is written.
+- `apply()` writes the params and reads them back (`0x0071`). The record is saved only when the read-back values are equal.
+- `config reset` does not clear `applied`: the next start compares and writes what changed.
+- Limit: a new module with the same firmware version and the same values in our record is not detected. `sensor calib` (or any change of a sensor setting) writes everything again.
+
+### Calibration (`sensor calib`)
+
+Auto threshold of the module is needed at every new place, so `sensor calib` is in dev **and** prod.
+
+1. `console` → `Cmd` event → `app` → `sensor.calibrate(scan_s)` (scan time 120 s).
+2. Driver: enable config → `0x0009` (trigger factor 2, hold factor 1, scan time) → end config at once.
+3. Progress frames (type `0x03`) come in work mode. The driver logs INFO every 10 % and calls the `onCalib` callback (`Running`) for each frame. `app` counts them as "sensor alive" (no `SENSOR_LOST` during calibration).
+4. Progress 100 → the driver logs the result and calls `onCalib` (`Done`). `app` writes the params again with `sensor.apply()` (auto threshold sets the module to minimal output, and a full write keeps everything known) and saves `applied` with a `calibrated` flag. The driver does not do this itself: the callback runs in the sensor task, and a command from that task waits for an ACK that only the same task can deliver (deadlock).
+5. No progress for 10 s or no 100 after scan time + 30 s → ERROR in the log and `onCalib` (`Failed`). The console answer is already sent by then, so the result is only in the log.
+6. During calibration `app` sends no REPORT: the module gives no presence frames.
+
+The console answers at once (`OK calibration started, leave the room for 2 min`); the progress and the result are in the log.
 
 ### Sensor monitoring
 
@@ -259,6 +285,7 @@ Other namespaces, not touched by `config reset`:
 |---|---|
 | `ident` | `dev_id` (the `SRC` in frames) |
 | `boot` | `boot_count`, `ota_pending` |
+| `sens` | `applied`: params last written to the sensor, its firmware version, `calibrated` flag (see [Settings sync](#settings-sync-with-the-module)) |
 
 ### Load and migrations
 
@@ -449,8 +476,8 @@ Each stage ends with a check on the board.
 |---|---|---|
 | 0 ✅ | `platformio.ini` (`dev`/`prod`, partitions, 80 MHz) · `bin/git_version.py` · `include/config.h` · `main.cpp` without `loop` | both envs build; the start-up log shows the version with the hash; a dirty `prod` build asks |
 | 1 ✅ | `Log` (ring, levels) + `Console` + `help`, `version`, `log dump`, `log level` | levels filter; `version` shows hash, uptime, reset reason (as a number until `BootInfo`) |
-| 2 | **Sensor bench test** (a small sketch) → `Ld2410s` driver (parser, commands, firmware version) + `sensor raw` | the meaning of states 2/3 is known; frames come; the sensor version is in the log |
-| 3 | `App` + `PresenceStats` + `report` timer + TWDT | every 10 s the log shows a REPORT (no radio yet) with min/max and motion/static |
+| 2 | **Sensor bench test** ✅ (results in [Sensor driver](#bench-test-results-stage-2), guide in [docs/LD2410S.md](docs/LD2410S.md)) → `Ld2410s` driver (parser, commands, firmware version, `apply()` with read-back, `calibrate()`) + `sensor raw`, `sensor calib` | frames come; the sensor version is in the log; params written and read back; `sensor calib` runs to 100 % |
+| 3 | `App` + `PresenceStats` + `report` timer + TWDT | every 10 s the log shows a REPORT (no radio yet) with min/max distance and presence time |
 | 4 | `ConfigStore` v1: get/set/reset, limits, blob in NVS | `ERR` out of range; values survive a reboot; **5A:** power off during `config set` → the old value |
 | 5 | `Sx1276Radio` + `Link` + `proto/packet` + `bin/decode.py` | the hex in the log and the `decode.py` output agree; a burst in the SDR every 10 s |
 | 6 | `SelfTest` + `BootInfo` + HEALTH + `check` timer + `SENSOR_LOST` | POST mask in the log and in HEALTH; **5B:** sensor disconnected → ALERT over the radio |
@@ -459,7 +486,7 @@ Each stage ends with a check on the board.
 | 9 | Documents: real hex in PROTOCOL.md, measured current in README.md | — |
 | — | Phase 2: light sleep, watchdog supervisor | later |
 
-The sensor test is at stage 2 on purpose: the meaning of states 2/3 changes `PresenceStats`, so it must be known early.
+The sensor test was at stage 2 on purpose: what the module really reports changes `PresenceStats`. The answer: presence and distance only, no motion / static (see [Presence only](#presence-only)).
 
 ### How to test 5A
 

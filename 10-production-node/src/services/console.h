@@ -4,6 +4,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include "version.h"  // BUILD_DEV
+#include "drivers/presence_sensor.h"
 
 namespace services {
 
@@ -20,9 +21,14 @@ public:
   // "Bytes came". main.cpp calls it from Serial.onReceive(), a test calls it by hand.
   void notifyRx();
 
+  // Optional: commands for this object answer "ERR no sensor" until it is set. Call before begin().
+  // TODO (app): remove. Sensor commands go to app as Cmd events, Console knows no drivers.
+  void setSensor(drivers::PresenceSensor &sensor);
+
 private:
   static constexpr uint16_t LINE_LEN = 96;
   static constexpr uint32_t TASK_STACK = 4096;
+  static constexpr uint16_t SENSOR_CALIB_SCAN_S = 120;
 
   using Handler = void (Console::*)(uint8_t argc, char* argv[]);
 
@@ -37,6 +43,7 @@ private:
   static const uint16_t COMMANDS_COUNT;
 
   Stream &_io;
+  drivers::PresenceSensor *_sensor = nullptr;
   TaskHandle_t _task = nullptr;
   char _line[LINE_LEN] = {};
   uint16_t _len = 0;
@@ -52,8 +59,10 @@ private:
   void cmdHelp(uint8_t argc, char* argv[]);
   void cmdVersion(uint8_t argc, char* argv[]);
   void cmdLogDump(uint8_t argc, char* argv[]);
+  void cmdSensorCalib(uint8_t argc, char* argv[]); // dev and prod: needed at every new place
 #if BUILD_DEV
   void cmdLogLevel(uint8_t argc, char* argv[]);  // until `config set log_level` (stage 4)
+  void cmdSensorRaw(uint8_t argc, char* argv[]); // sensor raw [on|off]
 #endif
 };
 
