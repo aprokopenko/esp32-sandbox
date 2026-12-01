@@ -1,6 +1,7 @@
 #include "ld2410s.h"
 #include <Arduino.h>
 #include <string.h>
+#include <esp_task_wdt.h>
 #include "core/log.h"
 
 namespace drivers {
@@ -191,8 +192,11 @@ void Ld2410s::taskEntry(void *arg) {
 }
 
 void Ld2410s::task() {
+  esp_task_wdt_add(nullptr);
+
   for (;;) {
-    ulTaskNotifyTake(pdTRUE, _calib ? pdMS_TO_TICKS(CALIB_POLL_MS) : portMAX_DELAY);
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(TASK_WAIT_MS));
+    esp_task_wdt_reset();
 
     while (_uart.available() > 0) {
       int c = _uart.read();

@@ -119,7 +119,7 @@ The queue copies the struct, so a producer does not wait for the consumer and ne
 
 | Timer | Active when | Does |
 |---|---|---|
-| `report` (`report_period_s`) | only while somebody is present, and one more period after | sends REPORT if `stats.any()`, resets `stats`; stops when a full period had no presence; a frame older than `sensor_lost_s` → `SENSOR_LOST` |
+| `report` (`report_period_s`) | only while somebody is present, and one more period after | `stats.finish()`; sends REPORT if `seenInPeriod`; stops when a full period had no presence and nobody is `presentNow`; a frame older than `sensor_lost_s` → `SENSOR_LOST` |
 | `check` (`check_period_s`) | always | sensor alive (a fresh frame within 2 s)? HEALTH when `health_period_min` is due |
 | `ota_verify` (60 s, one shot) | only when the image is `PENDING_VERIFY` | deadline for `mark_valid`, else roll back |
 

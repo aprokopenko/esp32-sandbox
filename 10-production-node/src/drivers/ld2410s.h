@@ -48,7 +48,8 @@ private:
   static constexpr uint16_t CALIB_HOLD_FACTOR = 1;
   static constexpr uint32_t CALIB_NO_PROGRESS_MS = 10000;  // no progress frame -> Failed
   static constexpr uint32_t CALIB_EXTRA_MS = 30000;        // scan time + this, not 100% -> Failed
-  static constexpr uint32_t CALIB_POLL_MS = 1000;          // task wake-up period while calibrating
+  // Max wait for bytes: the task feeds the TWDT and checks calib timeouts also when the module is silent.
+  static constexpr uint32_t TASK_WAIT_MS = 1000;
 
   // Command words (protocol V1.00). All of them work only in config mode, except enable config.
   static constexpr uint16_t CMD_READ_VERSION = 0x0000;
@@ -104,7 +105,8 @@ private:
   uint8_t _calibProgress = 0;
 
   static void taskEntry(void *arg);
-  void task();                                  // waits on a notify (or CALIB_POLL_MS), reads bytes, feeds the parser
+  // Watched by the TWDT. A silent module is SENSOR_LOST (app), not a watchdog reboot: the wait has a timeout.
+  void task();                                  // waits on a notify (or TASK_WAIT_MS), reads bytes, feeds the parser
   void handleFrame(const Ld2410sFrame &f);      // report -> _frameCb; progress -> calib; ACK -> _ack*, give _ackReady
   void handleProgress(uint8_t progress);        // log every 10 %, _calibCb, Done at 100
   void checkCalibTimeout();                     // Failed on no progress / no 100 in time

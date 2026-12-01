@@ -1,18 +1,14 @@
 #include <Arduino.h>
 #include "config.h"
 #include "version.h"
+#include "event.h"
+#include "watchdog.h"
 #include "core/log.h"
 #include "drivers/ld2410s.h"
 #include "services/console.h"
+#include "app/app.h"
 
 static constexpr const char* TAG = "main";
-
-// TODO (stage 4): from ConfigStore, write only when different from NVS sens/applied.
-static constexpr drivers::SensorParams SENSOR_PARAMS = {
-  8,   // sensor_max_gate
-  10,  // sensor_delay_s
-  20,  // sensor_rate_dhz (2 Hz)
-};
 
 void setup() {
   Serial.setTxBufferSize(1024);
@@ -25,22 +21,27 @@ void setup() {
 
   core::Log::begin(Serial, (core::LogLevel)LOG_DEFAULT_LEVEL);
 
+  // Before any watched task starts.
+  watchdog::begin();
+
+  QueueHandle_t events = xQueueCreate(EVENT_QUEUE_LEN, sizeof(Event));
+  if (!events) {
+    LOG_E(TAG, "unable to create the event queue");
+    abort();
+  }
+
   static drivers::Ld2410s sensor(Serial1, UART1_RX_PIN, UART1_TX_PIN, SENS_ISR_PIN);
-  // TODO (app): both callbacks send events to the app queue.
-  sensor.onFrame([](const drivers::SensorFrame &f) {
-    // stage 2 check: log only presence changes
-    static int8_t last = -1;
-    if (last != (int8_t)f.present) {
-      last = (int8_t)f.present;
-      LOG_D(TAG, "presence %s, dist %u cm", f.present ? "yes" : "no", f.dist_cm);
-    }
-  });
-  if (sensor.begin()) {
-    sensor.apply(SENSOR_PARAMS);  // TODO (app): after calib Done too
+  static app::App app(sensor, events);  // sensor callbacks -> events; before sensor.begin()
+  sensor.begin();                       // stage 6: result goes to the POST mask
+
+  // TODO (stage 4): from ConfigStore.
+  static const app::AppSettings settings;
+  if (!app.begin(settings)) {
+    abort();
   }
 
   static services::Console ctrl(Serial);
-  ctrl.setSensor(sensor);
+  ctrl.setEvents(events);
   ctrl.begin();
   Serial.onReceive([]() {
     ctrl.notifyRx();

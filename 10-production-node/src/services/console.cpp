@@ -112,8 +112,23 @@ void Console::begin(uint8_t taskPriority, uint8_t taskCore) {
   }
 }
 
-void Console::setSensor(drivers::PresenceSensor &sensor) {
-  _sensor = &sensor;
+void Console::setEvents(QueueHandle_t events) {
+  _events = events;
+}
+
+bool Console::sendCmd(CmdId id, uint16_t arg) {
+  if (!_events) {
+    Log::out("ERR app not initialized");
+    return false;
+  }
+
+  Event e = {EventType_t::Cmd, millis(), ((int32_t)id << 16) | arg};
+  if (xQueueSend(_events, &e, 0) != pdTRUE) {
+    Log::out("ERR app busy, try again");
+    return false;
+  }
+
+  return true;  // app gives the answer
 }
 
 void Console::notifyRx() {
@@ -256,27 +271,12 @@ void Console::cmdLogDump(uint8_t argc, char* argv[]) {
 }
 
 void Console::cmdSensorCalib(uint8_t argc, char* argv[]) {
-  if (!_sensor) {
-    Log::out("ERR no sensor");
-    return;
-  }
   if (argc > 0) {
     Log::out("ERR usage: sensor calib");
     return;
   }
-  if (_sensor->calibrating()) {
-    Log::out("ERR calibration is running");
-    return;
-  }
 
-  // TODO (app): send a Cmd event; app calls calibrate() and re-applies params on Done.
-  // Direct call is safe here: the console task is not the sensor task.
-  if (!_sensor->calibrate(SENSOR_CALIB_SCAN_S)) {
-    Log::out("ERR sensor did not start calibration, see log");
-    return;
-  }
-
-  Log::out("OK calibration started, leave the room for %u s", SENSOR_CALIB_SCAN_S);
+  sendCmd(CmdId::SensorCalib);
 }
 
 #if BUILD_DEV
@@ -302,31 +302,19 @@ void Console::cmdLogLevel(uint8_t argc, char* argv[]) {
 }
 
 void Console::cmdSensorRaw(uint8_t argc, char* argv[]) {
-  // TODO (app): send a Cmd event; app calls setRawLog(). Then Console has no sensor at all.
-  if (!_sensor) {
-    Log::out("ERR no sensor");
-    return;
-  }
-
+  uint16_t arg = 0;
   if (argc == 0) {
-    Log::out("sensor raw %s", _sensor->rawLog() ? "on" : "off");
-    return;
-  }
-
-  bool on = false;
-  if (argc == 1 && strcmp(argv[0], "on") == 0) {
-    on = true;
+    arg = CMD_ARG_QUERY;
+  } else if (argc == 1 && strcmp(argv[0], "on") == 0) {
+    arg = 1;
   } else if (argc == 1 && strcmp(argv[0], "off") == 0) {
-    on = false;
+    arg = 0;
   } else {
     Log::out("ERR usage: sensor raw [on|off]");
     return;
   }
 
-  bool was = _sensor->rawLog();
-  _sensor->setRawLog(on);
-  // raw lines are DEBUG: they need log level >= 4
-  Log::out("OK sensor raw %s -> %s", was ? "on" : "off", on ? "on" : "off");
+  sendCmd(CmdId::SensorRaw, arg);
 }
 #endif
 

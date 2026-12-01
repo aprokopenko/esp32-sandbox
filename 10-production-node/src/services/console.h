@@ -3,8 +3,9 @@
 #include <Stream.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <freertos/queue.h>
 #include "version.h"  // BUILD_DEV
-#include "drivers/presence_sensor.h"
+#include "event.h"
 
 namespace services {
 
@@ -21,14 +22,12 @@ public:
   // "Bytes came". main.cpp calls it from Serial.onReceive(), a test calls it by hand.
   void notifyRx();
 
-  // Optional: commands for this object answer "ERR no sensor" until it is set. Call before begin().
-  // TODO (app): remove. Sensor commands go to app as Cmd events, Console knows no drivers.
-  void setSensor(drivers::PresenceSensor &sensor);
+  // Queue to app. Commands that need app answer "ERR no app" until it is set. Call before begin().
+  void setEvents(QueueHandle_t events);
 
 private:
   static constexpr uint16_t LINE_LEN = 96;
   static constexpr uint32_t TASK_STACK = 4096;
-  static constexpr uint16_t SENSOR_CALIB_SCAN_S = 120;
 
   using Handler = void (Console::*)(uint8_t argc, char* argv[]);
 
@@ -43,7 +42,7 @@ private:
   static const uint16_t COMMANDS_COUNT;
 
   Stream &_io;
-  drivers::PresenceSensor *_sensor = nullptr;
+  QueueHandle_t _events = nullptr;
   TaskHandle_t _task = nullptr;
   char _line[LINE_LEN] = {};
   uint16_t _len = 0;
@@ -54,6 +53,8 @@ private:
   bool feed(char c);         // true when a full line is in _line
   void reset();         // true when a full line is in _line
   void dispatch(char *line); // finds the command, (this->*cmd.handler)(args)
+  // Cmd event to app. false: no queue or the queue is full (answer ERR). app gives the real answer.
+  bool sendCmd(CmdId id, uint16_t arg = 0);
 
   // Handlers
   void cmdHelp(uint8_t argc, char* argv[]);
