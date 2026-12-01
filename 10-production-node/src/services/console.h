@@ -6,6 +6,7 @@
 #include <freertos/queue.h>
 #include "version.h"  // BUILD_DEV
 #include "event.h"
+#include "config_store.h"
 
 namespace services {
 
@@ -25,6 +26,9 @@ public:
   // Queue to app. Commands that need app answer "ERR no app" until it is set. Call before begin().
   void setEvents(QueueHandle_t events);
 
+  // config commands answer "ERR no config" until it is set. Call before begin().
+  void setConfig(ConfigStore &config);
+
 private:
   static constexpr uint16_t LINE_LEN = 96;
   static constexpr uint32_t TASK_STACK = 4096;
@@ -43,6 +47,7 @@ private:
 
   Stream &_io;
   QueueHandle_t _events = nullptr;
+  ConfigStore *_config = nullptr;  // a pointer: optional, set after the constructor
   TaskHandle_t _task = nullptr;
   char _line[LINE_LEN] = {};
   uint16_t _len = 0;
@@ -61,9 +66,14 @@ private:
   void cmdVersion(uint8_t argc, char* argv[]);
   void cmdLogDump(uint8_t argc, char* argv[]);
   void cmdSensorCalib(uint8_t argc, char* argv[]); // dev and prod: needed at every new place
+  void cmdConfigGet(uint8_t argc, char* argv[]);   // one line per field: name value (min..max, default d)
+  void cmdConfigSet(uint8_t argc, char* argv[]);   // config set <name> <value> → OK old -> new | ERR <reason>
+  void cmdConfigReset(uint8_t argc, char* argv[]);
 #if BUILD_DEV
-  void cmdLogLevel(uint8_t argc, char* argv[]);  // until `config set log_level` (stage 4)
+  void cmdLogLevel(uint8_t argc, char* argv[]);  // until `config set log_level` (config v2, stage 7)
   void cmdSensorRaw(uint8_t argc, char* argv[]); // sensor raw [on|off]
+  void cmdConfigVer(uint8_t argc, char* argv[]);    // config ver <n>
+  void cmdConfigStress(uint8_t argc, char* argv[]); // config stress [n]
 #endif
 };
 

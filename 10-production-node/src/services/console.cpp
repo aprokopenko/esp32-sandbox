@@ -87,9 +87,14 @@ const Console::Command Console::COMMANDS[] = {
   {"version", &Console::cmdVersion, "firmware, hash, build, uptime, reset reason"},
   {"log dump", &Console::cmdLogDump, "log dump [n]: last n log lines"},
   {"sensor calib", &Console::cmdSensorCalib, "auto threshold: nobody in the room for 2 min"},
+  {"config get", &Console::cmdConfigGet, "all settings with limits"},
+  {"config set", &Console::cmdConfigSet, "config set <name> <value>"},
+  {"config reset", &Console::cmdConfigReset, "defaults of this firmware"},
 #if BUILD_DEV
   {"log level", &Console::cmdLogLevel, "log level <0..5>: runtime log level (dev)"},
   {"sensor raw", &Console::cmdSensorRaw, "sensor raw [on|off]: log every frame (dev)"},
+  {"config ver", &Console::cmdConfigVer, "config ver <n>: cfg_version in NVS (dev)"},
+  {"config stress", &Console::cmdConfigStress, "config stress [n]: n saves, test 5A (dev)"},
 #endif
 };
 const uint16_t Console::COMMANDS_COUNT = sizeof(COMMANDS) / sizeof(COMMANDS[0]);
@@ -114,6 +119,10 @@ void Console::begin(uint8_t taskPriority, uint8_t taskCore) {
 
 void Console::setEvents(QueueHandle_t events) {
   _events = events;
+}
+
+void Console::setConfig(ConfigStore &config) {
+  _config = &config;
 }
 
 bool Console::sendCmd(CmdId id, uint16_t arg) {
@@ -249,7 +258,10 @@ void Console::cmdVersion(uint8_t argc, char* argv[]) {
   Log::out("uptime  %lud %02lu:%02lu:%02lu", up / 86400, up / 3600 % 24, up / 60 % 60, up % 60);
   Log::out("reset   %d", (int)reason);  // esp_reset_reason_t; name comes with BootInfo (stage 6)
   Log::out("log     level %u, dropped %lu", (unsigned)Log::level(), Log::dropped());
-  // later: hw, serial, reboots (stage 6), cfg version (stage 4), proto version (stage 5)
+  if (_config) {
+    Log::out("config  v%u (stored v%u)", CFG_VERSION, _config->storedVersion());
+  }
+  // later: hw, serial, reboots (stage 6), proto version (stage 5)
 }
 
 void Console::cmdLogDump(uint8_t argc, char* argv[]) {
@@ -277,6 +289,75 @@ void Console::cmdSensorCalib(uint8_t argc, char* argv[]) {
   }
 
   sendCmd(CmdId::SensorCalib);
+}
+
+void Console::cmdConfigGet(uint8_t argc, char* argv[]) {
+  if (!_config) {
+    Log::out("ERR no config");
+    return;
+  }
+
+  Config cfg = _config->get();  // one copy: all lines from the same moment
+  for (uint8_t i = 0; i < ConfigStore::FIELDS_COUNT; i++) {
+    const ConfigField &f = ConfigStore::FIELDS[i];
+    Log::out("%-18s %ld (%ld..%ld, def %ld)", f.name, (long)ConfigStore::value(cfg, f),
+             (long)f.min, (long)f.max, (long)f.def);
+  }
+}
+
+void Console::cmdConfigSet(uint8_t argc, char* argv[]) {
+  if (!_config) {
+    Log::out("ERR no config");
+    return;
+  }
+  if (argc != 2) {
+    Log::out("ERR usage: config set <name> <value>");
+    return;
+  }
+
+  int32_t oldVal = 0;
+  int32_t newVal = 0;
+  ConfigSetRc rc = _config->set(argv[0], argv[1], oldVal, newVal);
+  const ConfigField *f = ConfigStore::find(argv[0]);
+
+  switch (rc) {
+    case ConfigSetRc::Ok:
+      // app applies it after the ConfigChanged event, and logs it
+      Log::out("OK %s %ld -> %ld (saved)", argv[0], (long)oldVal, (long)newVal);
+      break;
+    case ConfigSetRc::Same:
+      Log::out("OK %s already %ld", argv[0], (long)newVal);
+      break;
+    case ConfigSetRc::Unknown:
+      Log::out("ERR unknown setting %s, see config get", argv[0]);
+      break;
+    case ConfigSetRc::NotNumber:
+      Log::out("ERR value: %s is not a number", argv[1]);
+      break;
+    case ConfigSetRc::Range:
+      Log::out("ERR range: %s must be %ld..%ld", argv[0], (long)f->min, (long)f->max);
+      break;
+    case ConfigSetRc::StoreError:
+      Log::out("ERR save failed, old value kept");
+      break;
+  }
+}
+
+void Console::cmdConfigReset(uint8_t argc, char* argv[]) {
+  if (!_config) {
+    Log::out("ERR no config");
+    return;
+  }
+  if (argc > 0) {
+    Log::out("ERR usage: config reset");
+    return;
+  }
+
+  if (_config->reset()) {
+    Log::out("OK defaults saved");
+  } else {
+    Log::out("ERR save failed, old values kept");
+  }
 }
 
 #if BUILD_DEV
@@ -315,6 +396,51 @@ void Console::cmdSensorRaw(uint8_t argc, char* argv[]) {
   }
 
   sendCmd(CmdId::SensorRaw, arg);
+}
+
+void Console::cmdConfigVer(uint8_t argc, char* argv[]) {
+  if (!_config) {
+    Log::out("ERR no config");
+    return;
+  }
+
+  ParseError err = ParseError::None;
+  int32_t n = argc == 1 ? parseLong(argv[0], err) : 0;
+  if (argc != 1 || err != ParseError::None || n < 1 || n > 0xFFFF) {
+    Log::out("ERR usage: config ver <1..65535>");
+    return;
+  }
+
+  if (_config->writeVersion((uint16_t)n)) {
+    Log::out("OK cfg_version %ld written, reboot to load", (long)n);
+  } else {
+    Log::out("ERR save failed");
+  }
+}
+
+void Console::cmdConfigStress(uint8_t argc, char* argv[]) {
+  constexpr int32_t STRESS_DEFAULT = 500;
+  constexpr int32_t STRESS_MAX = 10000;
+
+  if (!_config) {
+    Log::out("ERR no config");
+    return;
+  }
+
+  int32_t n = STRESS_DEFAULT;
+  if (argc > 0) {
+    ParseError err = ParseError::None;
+    n = parseLong(argv[0], err);
+    if (argc > 1 || err != ParseError::None || n < 1 || n > STRESS_MAX) {
+      Log::out("ERR usage: config stress [1..%ld]", (long)STRESS_MAX);
+      return;
+    }
+  }
+
+  // The console does not answer other commands until the loop ends.
+  Log::out("OK %ld saves, cut the power now", (long)n);
+  _config->stress((uint16_t)n);
+  Log::out("OK stress done, config get to check");
 }
 #endif
 

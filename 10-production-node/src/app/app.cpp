@@ -8,12 +8,19 @@ namespace app {
 using core::Log;
 using drivers::CalibState;
 
+using drivers::SensorParams;
+
 namespace {
   constexpr const char *TAG = "app";
+
+  bool sameParams(const SensorParams &a, const SensorParams &b) {
+    return a.maxGate == b.maxGate && a.delayS == b.delayS && a.rateDhz == b.rateDhz;
+  }
 }  // namespace
 
-App::App(drivers::PresenceSensor &sensor, QueueHandle_t events)
-  : _sensor(sensor), _events(events) {
+App::App(drivers::PresenceSensor &sensor, services::ConfigStore &config, services::SensorSetup &sensorSetup,
+         QueueHandle_t events)
+  : _sensor(sensor), _config(config), _sensorSetup(sensorSetup), _events(events) {
   // Both run in the sensor task: only copy into the queue.
   _sensor.onFrame([this](const drivers::SensorFrame &f) {
     post(EventType_t::SensorFrame, f.t_ms, ((int32_t)f.present << 16) | f.dist_cm);
@@ -23,8 +30,8 @@ App::App(drivers::PresenceSensor &sensor, QueueHandle_t events)
   });
 }
 
-bool App::begin(const AppSettings &settings) {
-  _settings = settings;
+bool App::begin() {
+  _settings = settingsFrom(_config.get());
 
   // Auto reload; started only on presence.
   _reportTimer = xTimerCreate("report", pdMS_TO_TICKS((uint32_t)_settings.reportPeriodS * 1000),
@@ -66,7 +73,7 @@ void App::task() {
   esp_task_wdt_add(nullptr);
 
   _state.stats.begin(millis());
-  applySensor();
+  _sensorSetup.apply(_settings.sensor);  // logs itself; stage 6: result to the POST mask
 
   uint32_t lastDropped = 0;
   Event e;
@@ -97,6 +104,9 @@ void App::process(const Event &e) {
       break;
     case EventType_t::Cmd:
       onCmd(e);
+      break;
+    case EventType_t::ConfigChanged:
+      onConfigChanged(e);
       break;
     default:
       LOG_W(TAG, "process(): unknown event %d", (int)e.type);
@@ -135,7 +145,7 @@ void App::onSensorCalib(const Event &e) {
     case CalibState::Done:
       _state.calibrating = false;
       LOG_I(TAG, "calibration done, write params again");
-      applySensor();  // auto threshold sets minimal mode; write all params again
+      _sensorSetup.calibrationDone(_settings.sensor);  // auto threshold sets minimal mode
       break;
 
     case CalibState::Failed:
@@ -199,6 +209,36 @@ void App::onCmd(const Event &e) {
   }
 }
 
+void App::onConfigChanged(const Event &e) {
+  // val (field index) is only for the log: compare all settings, apply what changed.
+  AppSettings next = settingsFrom(_config.get());
+  AppSettings prev = _settings;
+  _settings = next;
+
+  if (next.reportPeriodS != prev.reportPeriodS) {
+    // xTimerChangePeriod() also starts a stopped timer: stop it again when no period runs.
+    // A running period gets the new length from now; its stats keep their own start time.
+    if (xTimerChangePeriod(_reportTimer, pdMS_TO_TICKS((uint32_t)next.reportPeriodS * 1000), 0) != pdPASS) {
+      LOG_E(TAG, "report timer: change period failed");
+    } else if (!_state.reportActive) {
+      xTimerStop(_reportTimer, 0);
+    }
+    LOG_I(TAG, "report period %u -> %u s", prev.reportPeriodS, next.reportPeriodS);
+  }
+
+  if (!sameParams(next.sensor, prev.sensor)) {
+    _sensorSetup.apply(next.sensor);
+  }
+
+  LOG_D(TAG, "config changed (field %ld)", (long)e.val);
+}
+
+AppSettings App::settingsFrom(const services::Config &cfg) {
+  AppSettings s;  // fields not in the config keep the defaults
+  s.reportPeriodS = cfg.reportPeriodS;
+  return s;
+}
+
 void App::startReport(uint32_t nowMs) {
   _state.stats.finish(nowMs);  // drop the time before: nobody was there
   if (xTimerStart(_reportTimer, 0) != pdPASS) {
@@ -221,13 +261,6 @@ void App::stopReport() {
 void App::sendReport(const PresenceReport &r) {
   // stage 5: Link
   LOG_I(TAG, "REPORT min %u max %u cm, %u %%, %u s", r.distMinCm, r.distMaxCm, r.presencePct, r.periodS);
-}
-
-void App::applySensor() {
-  // stage 4: compare with NVS sens/applied, save on success
-  if (!_sensor.apply(_settings.sensor)) {
-    LOG_E(TAG, "sensor params not applied");
-  }
 }
 
 }  // namespace app

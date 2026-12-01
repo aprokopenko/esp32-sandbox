@@ -25,7 +25,7 @@ The same style as [09-watchdog](../09-watchdog): three layers, `namespace driver
  app/          App (task): the only owner of DeviceState
                PresenceStats: pure logic, min/max, presence %, no hardware
    ↓
- services/     Console · ConfigStore · SelfTest · Link · Ota · OtaAp · BootInfo
+ services/     Console · ConfigStore · SensorSetup · SelfTest · Link · Ota · OtaAp · BootInfo
    ↓
  drivers/      PresenceSensor ← Ld2410s (UART1, OUT pin)
                Radio          ← Sx1276Radio (RadioLib, SPI, DIO0)
@@ -50,6 +50,7 @@ Check with grep: no "report", "alert" or "period" in `drivers/`; no `Serial1`, p
 | `Log` | core | ring of log records, levels, tags, `log` task as the only writer to `Serial` |
 | `Console` | service | reads lines from UART0, command table, dev-only commands behind `#if` |
 | `ConfigStore` | service | config blob, limits table, get/set/reset, migrations, `ConfigChanged` event |
+| `SensorSetup` | service | brings the module to the wanted params with few writes: `sens/applied` record, `calibrated` flag |
 | `SelfTest` | service | POST table, returns the bit mask |
 | `Link` | service | builds frames from `proto/`, `SEQ`, air time budget, CAD and back-off, ALERT repeats, TX timeout, own task |
 | `Ota` | service | takes a byte stream: header checks, write to the free slot, SHA-256, switch |
@@ -194,7 +195,9 @@ The bench tests showed that the module gives no motion / static information (see
 The module keeps its params and thresholds in its own flash. Writing them at every start is not needed and wears that flash. So the node remembers what it wrote:
 
 - NVS namespace `sens`, key `applied`: one blob `{max_gate, delay_s, rate_dhz, fw_major, fw_minor, fw_patch}`. These are the values written to the module last time, and the module firmware version they were written to.
-- At start and after `ConfigChanged`, `app` compares the config with `applied`. Different (or no record, or another module firmware version) → `sensor.apply(params)` → on success save the new `applied`. Same → nothing is written.
+- The `SensorSetup` service owns this record. `app` only decides when: at start, after `ConfigChanged` with new sensor params, after auto threshold `Done`. It calls `sensorSetup.apply(params)` from its own task.
+- `SensorSetup` compares the params with `applied`. Different (or no record, or another module firmware version) → `sensor.apply(params)` → on success save the new `applied`. Same → nothing is written.
+- The wanted params are config fields (`ConfigStore`). `applied` is not config: it is a cache of what the module has. Nobody edits it, `config get` does not show it.
 - `apply()` writes the params and reads them back (`0x0071`). The record is saved only when the read-back values are equal.
 - `config reset` does not clear `applied`: the next start compares and writes what changed.
 - Limit: a new module with the same firmware version and the same values in our record is not detected. `sensor calib` (or any change of a sensor setting) writes everything again.
@@ -478,7 +481,7 @@ Each stage ends with a check on the board.
 | 1 ✅ | `Log` (ring, levels) + `Console` + `help`, `version`, `log dump`, `log level` | levels filter; `version` shows hash, uptime, reset reason (as a number until `BootInfo`) |
 | 2 | **Sensor bench test** ✅ (results in [Sensor driver](#bench-test-results-stage-2), guide in [docs/LD2410S.md](docs/LD2410S.md)) → `Ld2410s` driver (parser, commands, firmware version, `apply()` with read-back, `calibrate()`) + `sensor raw`, `sensor calib` | frames come; the sensor version is in the log; params written and read back; `sensor calib` runs to 100 % |
 | 3 | `App` + `PresenceStats` + `report` timer + TWDT | every 10 s the log shows a REPORT (no radio yet) with min/max distance and presence time |
-| 4 | `ConfigStore` v1: get/set/reset, limits, blob in NVS | `ERR` out of range; values survive a reboot; **5A:** power off during `config set` → the old value |
+| 4 ✅ | `ConfigStore` v1: get/set/reset, limits, blob in NVS | `ERR` out of range; values survive a reboot; **5A:** power off during `config set` → the old value |
 | 5 | `Sx1276Radio` + `Link` + `proto/packet` + `bin/decode.py` | the hex in the log and the `decode.py` output agree; a burst in the SDR every 10 s |
 | 6 | `SelfTest` + `BootInfo` + HEALTH + `check` timer + `SENSOR_LOST` | POST mask in the log and in HEALTH; **5B:** sensor disconnected → ALERT over the radio |
 | 7 | Config v2 (sensor fields at the end) + migration | `config ver 1` → reboot → `cfg migrated 1 -> 2`, old values in place |

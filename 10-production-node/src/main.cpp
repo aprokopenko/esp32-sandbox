@@ -5,6 +5,9 @@
 #include "watchdog.h"
 #include "core/log.h"
 #include "drivers/ld2410s.h"
+#include "drivers/nvs_store.h"
+#include "services/config_store.h"
+#include "services/sensor_setup.h"
 #include "services/console.h"
 #include "app/app.h"
 
@@ -21,6 +24,14 @@ void setup() {
 
   core::Log::begin(Serial, (core::LogLevel)LOG_DEFAULT_LEVEL);
 
+  // Config before any task reads it.
+  static drivers::NvsStore nvs;
+  if (!nvs.begin()) {
+    LOG_E(TAG, "nvs not ready, config from defaults");  // stage 6: POST nvs bit
+  }
+  static services::ConfigStore config(nvs);
+  config.load();  // logs itself; stage 6: the result goes to the POST mask
+
   // Before any watched task starts.
   watchdog::begin();
 
@@ -31,17 +42,18 @@ void setup() {
   }
 
   static drivers::Ld2410s sensor(Serial1, UART1_RX_PIN, UART1_TX_PIN, SENS_ISR_PIN);
-  static app::App app(sensor, events);  // sensor callbacks -> events; before sensor.begin()
-  sensor.begin();                       // stage 6: result goes to the POST mask
+  static services::SensorSetup sensorSetup(sensor, nvs);
+  static app::App app(sensor, config, sensorSetup, events);  // sensor callbacks -> events; before sensor.begin()
+  sensor.begin();                                            // stage 6: result goes to the POST mask
 
-  // TODO (stage 4): from ConfigStore.
-  static const app::AppSettings settings;
-  if (!app.begin(settings)) {
+  config.setEvents(events);
+  if (!app.begin()) {
     abort();
   }
 
   static services::Console ctrl(Serial);
   ctrl.setEvents(events);
+  ctrl.setConfig(config);
   ctrl.begin();
   Serial.onReceive([]() {
     ctrl.notifyRx();

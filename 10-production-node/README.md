@@ -134,7 +134,7 @@ Example:
 > config set report_period_s 5
 ERR range: report_period_s must be 10..3600
 > config set report_period_s 30
-OK report_period_s 10 -> 30 (applied, saved)
+OK report_period_s 10 -> 30 (saved)
 ```
 
 ### Settings

@@ -8,6 +8,7 @@ enum class EventType_t {
   SensorCalib,  // val = CalibState << 8 | progress
   ReportTimer,  // val = 0
   Cmd,          // val = CmdId << 16 | arg
+  ConfigChanged,  // val = index in ConfigStore::FIELDS, or ConfigStore::CFG_ALL after reset
 };
 
 // Commands from the console. app executes them and answers with Log::out().
