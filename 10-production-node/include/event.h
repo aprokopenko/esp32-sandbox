@@ -9,6 +9,8 @@ enum class EventType_t {
   ReportTimer,  // val = 0
   Cmd,          // val = CmdId << 16 | arg
   ConfigChanged,  // val = index in ConfigStore::FIELDS, or ConfigStore::CFG_ALL after reset
+  TxDone,       // val = proto::MsgType << 16 | seq
+  TxFailed,     // val = proto::MsgType << 16 | services::LinkTxRc
 };
 
 // Commands from the console. app executes them and answers with Log::out().

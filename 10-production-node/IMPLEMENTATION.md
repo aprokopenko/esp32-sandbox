@@ -27,9 +27,10 @@ The same style as [09-watchdog](../09-watchdog): three layers, `namespace driver
    ↓
  services/     Console · ConfigStore · SensorSetup · SelfTest · Link · Ota · OtaAp · BootInfo
    ↓
- drivers/      PresenceSensor ← Ld2410s (UART1, OUT pin)
-               Radio          ← Sx1276Radio (RadioLib, SPI, DIO0)
-               Battery (ADC) · NvsStore
+ drivers/      presence/  PresenceSensor ← Ld2410s (UART1, OUT pin)
+               radio/     Radio          ← Sx1276Radio (RadioLib, SPI, DIO0)
+               storage/   BlobStore      ← NvsStore
+               Battery (ADC)
    ↓
  core/         Log: infrastructure, used by every layer
 
@@ -38,6 +39,8 @@ The same style as [09-watchdog](../09-watchdog): three layers, `namespace driver
 ```
 
 Check with grep: no "report", "alert" or "period" in `drivers/`; no `Serial1`, pin numbers or RadioLib in `app/`.
+
+Drivers have one folder per device class. In a folder, the file named after the role is the interface (`radio/radio.h`), and the file named after the chip or technology is an implementation (`radio/sx1276_radio.h`). All drivers stay in one `namespace drivers`: the folders only sort the files, the class names are unique. Use a nested namespace only when two names really clash.
 
 `core/` is not a service: it knows no domain and no hardware, it only takes text lines. Every layer can use it, and the rule "dependencies only go down" still holds, because `core/` is below the drivers. It is the same place that `esp_log` has in ESP-IDF.
 
@@ -52,7 +55,7 @@ Check with grep: no "report", "alert" or "period" in `drivers/`; no `Serial1`, p
 | `ConfigStore` | service | config blob, limits table, get/set/reset, migrations, `ConfigChanged` event |
 | `SensorSetup` | service | brings the module to the wanted params with few writes: `sens/applied` record, `calibrated` flag |
 | `SelfTest` | service | POST table, returns the bit mask |
-| `Link` | service | builds frames from `proto/`, `SEQ`, air time budget, CAD and back-off, ALERT repeats, TX timeout, own task |
+| `Link` | service | builds frames from `proto/`, `SEQ`, CAD and back-off, ALERT repeats, TX timeout, own task |
 | `Ota` | service | takes a byte stream: header checks, write to the free slot, SHA-256, switch |
 | `OtaAp` | service | SoftAP + web server with the upload page, 5 min timeout, feeds `Ota` |
 | `BootInfo` | service | reset reason, boot counter, `ota_pending` and rollback detection |
@@ -343,15 +346,16 @@ A table, not a chain of `if`s (slide 33). Adding a check is one line.
 
 The frame format is in [PROTOCOL.md](PROTOCOL.md). The `link` task:
 
-- builds the frame with `proto/packet` and adds `SEQ`;
-- checks the air time budget (36 s per sliding hour, from `getTimeOnAir()`);
+- builds the frame with `proto/packet` and adds `SEQ` (reserved in NVS in blocks of 256, so it goes on after a reboot);
 - does CAD before TX, with a random back-off;
 - waits for DIO0 "TX done" with a timeout of 2 × time on air;
 - sends each ALERT 3 times with the same `SEQ`;
 - puts the radio to `sleep()` after each frame;
 - in the dev build, writes the frame as hex to the log.
 
-The PHY settings (frequency, SF, BW, sync word) are **build constants**, not runtime config. The link is one way: a wrong frequency set from far away cannot be fixed without a cable. `tx_power_dbm` is runtime config.
+The PHY settings (frequency, SF, BW, sync word) come from `config.h` and go to the driver constructor. They never change at runtime. A later change on the node (for example when the channel is busy) will be "save the new values, reboot", not a re-init at runtime: no hand-over between tasks, no half-applied state, less code. On boot, a saved PHY that fails `begin()` must fall back to the `config.h` values (POST radio bit). They are not changed over the radio: the link is one way, a wrong frequency set from far away cannot be fixed without a cable. `tx_power_dbm` is runtime config.
+
+There is no runtime air time budget. The 1 % duty cycle holds by design: the config limits (`report_period_s` ≥ 10, `health_period_min` ≥ 1) and the ALERT rate limit keep the worst case at about 0.8 % with SF7/BW250 (the calculation is in PROTOCOL.md, section 7). A change of the PHY or of these limits needs a new calculation (PROTOCOL.md, section 7).
 
 ## OTA
 
@@ -466,7 +470,8 @@ Radio at one frame per 10 s is a small part of the average current. Most of the 
 | Text log records | binary codes + dictionary | simpler; the log is read over USB, not over the radio |
 | Own CRC-16 in the frame | only the LoRa CRC | the frame checks itself on any transport and in a log |
 | No ACK | ACK + retries | there is no receiver that can answer |
-| PHY settings at build time | runtime config | a wrong remote change cannot be undone |
+| PHY fixed until a reboot; a change = save + reboot (later) | re-init at runtime; config over the radio | less code, no half-applied state; a wrong remote change cannot be undone |
+| `SEQ` saved in NVS in blocks of 256 | `SEQ` from 0 after a reboot; a write per frame | dedup by `(SRC, SEQ)` stays correct in a boot loop; one flash write per 256 frames |
 | OTA over a SoftAP page | ArduinoOTA, HTTP pull, BLE, LoRa | no variable IP, no Wi-Fi credentials, Wi-Fi on only for minutes |
 | HTML page in the firmware | a file system | OTA does not update the file system |
 | `ota_nofs_4MB.csv` | `default.csv` | room for Wi-Fi in both slots |

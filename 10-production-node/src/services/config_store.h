@@ -5,7 +5,7 @@
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
 #include "version.h"  // BUILD_DEV
-#include "drivers/blob_store.h"
+#include "drivers/storage/blob_store.h"
 
 namespace services {
 

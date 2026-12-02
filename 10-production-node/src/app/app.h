@@ -5,9 +5,10 @@
 #include <freertos/task.h>
 #include <freertos/timers.h>
 #include "event.h"
-#include "drivers/presence_sensor.h"
+#include "drivers/presence/presence_sensor.h"
 #include "services/config_store.h"
 #include "services/sensor_setup.h"
+#include "services/link.h"
 #include "presence_stats.h"
 
 namespace app {
@@ -18,6 +19,7 @@ struct AppSettings {
   uint16_t reportPeriodS = 10;
   uint8_t sensorLostS = 5;          // stage 6: SENSOR_LOST; config v2
   uint16_t calibScanS = 120;        // not a config field
+  int8_t txPowerDbm = 14;
   drivers::SensorParams sensor = {8, 10, 20};  // config v2
 };
 
@@ -27,20 +29,24 @@ struct DeviceState {
   uint32_t lastFrameMs = 0;         // sensor monitoring (stage 6)
   bool reportActive = false;        // report timer runs
   bool calibrating = false;         // no REPORT while the module does auto threshold
+  uint32_t txDone = 0;              // frames sent since start
+  uint32_t txFailed = 0;            // stage 6: faultMask radio bit
 };
 
 // The only owner of DeviceState. Own task: waits on the event queue, one event at a time.
 // Order in setup():
 //   1. nvs.begin(), config.load()
-//   2. App app(sensor, config, sensorSetup, events)  -- sets the sensor callbacks; before sensor.begin()
-//   3. sensor.begin()
-//   4. config.setEvents(events)
-//   5. app.begin()                -- settings from config, timer + task; the task syncs the sensor params first
+//   2. radio.begin() (RADIO_INIT_TRIES), Link link(radio, nvs, src), link.setEvents(events), link.begin()
+//   3. App app(sensor, config, sensorSetup, link, events)  -- sets the sensor callbacks; before sensor.begin()
+//   4. sensor.begin()
+//   5. config.setEvents(events)
+//   6. app.begin()                -- settings from config (tx power -> link), timer + task; the task syncs the sensor params first
 // app decides WHEN the sensor params are written; SensorSetup decides IF a write is needed.
+// app decides WHAT is sent; Link decides HOW (SEQ, CAD, repeats).
 class App {
 public:
   App(drivers::PresenceSensor &sensor, services::ConfigStore &config, services::SensorSetup &sensorSetup,
-      QueueHandle_t events);
+      services::Link &link, QueueHandle_t events);
 
   bool begin();
 
@@ -57,6 +63,7 @@ private:
   drivers::PresenceSensor &_sensor;
   services::ConfigStore &_config;
   services::SensorSetup &_sensorSetup;
+  services::Link &_link;
   QueueHandle_t _events;
   TaskHandle_t _task = nullptr;
   TimerHandle_t _reportTimer = nullptr;
@@ -78,13 +85,17 @@ private:
   void onCmd(const Event &e);
   // New settings from config. Report period → xTimerChangePeriod() (note: it also starts
   // a stopped timer, so stop it again when !reportActive). Sensor params → _sensorSetup.apply().
+  // tx_power_dbm → _link.setTxPower().
   void onConfigChanged(const Event &e);
+  void onTxDone(const Event &e);     // counter, DEBUG line
+  void onTxFailed(const Event &e);   // counter, WARN line with LinkTxRc; stage 6: faultMask radio bit
 
   static AppSettings settingsFrom(const services::Config &cfg);
 
   void startReport(uint32_t nowMs);  // first presence: new period, timer on
   void stopReport();                 // a full period without presence: timer off
-  void sendReport(const PresenceReport &r);  // stage 3: log line; stage 5: Link
+  // PresenceReport -> proto::ReportPayload -> _link.sendReport(). Log line stays (INFO).
+  void sendReport(const PresenceReport &r);
 };
 
 }  // namespace app

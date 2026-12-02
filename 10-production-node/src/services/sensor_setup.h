@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
-#include "drivers/presence_sensor.h"
-#include "drivers/blob_store.h"
+#include "drivers/presence/presence_sensor.h"
+#include "drivers/storage/blob_store.h"
 
 namespace services {
 

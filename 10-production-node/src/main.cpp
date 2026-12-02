@@ -4,8 +4,12 @@
 #include "event.h"
 #include "watchdog.h"
 #include "core/log.h"
-#include "drivers/ld2410s.h"
-#include "drivers/nvs_store.h"
+#include "drivers/presence/ld2410s.h"
+#include "drivers/storage/nvs_store.h"
+#include "drivers/radio/sx1276_radio.h"
+#include "services/link.h"
+#include <SPI.h>
+#include <esp_mac.h>
 #include "services/config_store.h"
 #include "services/sensor_setup.h"
 #include "services/console.h"
@@ -41,9 +45,36 @@ void setup() {
     abort();
   }
 
+  // Radio: a failed radio is not fatal, the node runs without it (stage 6: POST radio bit).
+  static drivers::Sx1276Radio radio(SPI,
+                                    {SCK_PIN, MISO_PIN, MOSI_PIN, CS0_PIN, DIO0_PIN, NRST_PIN},
+                                    {LORA_FREQ_MHZ, LORA_BW_KHZ, LORA_SF, LORA_CR, LORA_SYNC_WORD,
+                                     LORA_PREAMBLE, LORA_TX_POWER_DBM});
+  bool radioOk = false;
+  for (uint8_t i = 0; i < RADIO_INIT_TRIES && !radioOk; i++) {
+    radioOk = radio.begin();
+    if(!radioOk) {
+      delay(100);
+    }
+  }
+  if (!radioOk) {
+    LOG_E(TAG, "radio not ready after %u tries: no radio", RADIO_INIT_TRIES);
+  }
+
+  // Device id: 2 low bytes of the MAC (TODO: NVS "ident" first, in BootInfo).
+  uint8_t mac[6] = {};
+  esp_efuse_mac_get_default(mac);
+  uint16_t src = (uint16_t)(mac[4] << 8 | mac[5]);
+
+  static services::Link link(radio, nvs, src);
+  link.setEvents(events);
+  if (!link.begin()) {
+    abort();
+  }
+
   static drivers::Ld2410s sensor(Serial1, UART1_RX_PIN, UART1_TX_PIN, SENS_ISR_PIN);
   static services::SensorSetup sensorSetup(sensor, nvs);
-  static app::App app(sensor, config, sensorSetup, events);  // sensor callbacks -> events; before sensor.begin()
+  static app::App app(sensor, config, sensorSetup, link, events);  // sensor callbacks -> events; before sensor.begin()
   sensor.begin();                                            // stage 6: result goes to the POST mask
 
   config.setEvents(events);

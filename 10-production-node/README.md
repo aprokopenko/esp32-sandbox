@@ -201,7 +201,7 @@ Three layers, dependencies only go down (see [ARCH_GUIDE.md](../ARCH_GUIDE.md)).
 | [src/main.cpp](src/main.cpp) | start-up order, creates the objects and tasks, then deletes its own task |
 | `src/app/` | `App` task, the only owner of the device state; `PresenceStats` |
 | `src/services/` | console, config, self-test, radio link, OTA, boot info |
-| `src/drivers/` | LD2410S, SX1276, battery ADC, NVS |
+| `src/drivers/` | one folder per device class, interface + implementations: `presence/` (LD2410S), `radio/` (SX1276), `storage/` (NVS); battery ADC |
 | `src/core/` | log, used by every layer |
 | `src/proto/` | radio frame and OTA package formats |
 | `bin/` | build scripts (`git_version.py`, `make_ota.py`) and `decode.py` |

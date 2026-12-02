@@ -19,8 +19,8 @@ namespace {
 }  // namespace
 
 App::App(drivers::PresenceSensor &sensor, services::ConfigStore &config, services::SensorSetup &sensorSetup,
-         QueueHandle_t events)
-  : _sensor(sensor), _config(config), _sensorSetup(sensorSetup), _events(events) {
+         services::Link &link, QueueHandle_t events)
+  : _sensor(sensor), _config(config), _sensorSetup(sensorSetup), _link(link), _events(events) {
   // Both run in the sensor task: only copy into the queue.
   _sensor.onFrame([this](const drivers::SensorFrame &f) {
     post(EventType_t::SensorFrame, f.t_ms, ((int32_t)f.present << 16) | f.dist_cm);
@@ -32,6 +32,7 @@ App::App(drivers::PresenceSensor &sensor, services::ConfigStore &config, service
 
 bool App::begin() {
   _settings = settingsFrom(_config.get());
+  _link.setTxPower(_settings.txPowerDbm);  // applied by the link task before the first TX
 
   // Auto reload; started only on presence.
   _reportTimer = xTimerCreate("report", pdMS_TO_TICKS((uint32_t)_settings.reportPeriodS * 1000),
@@ -107,6 +108,12 @@ void App::process(const Event &e) {
       break;
     case EventType_t::ConfigChanged:
       onConfigChanged(e);
+      break;
+    case EventType_t::TxDone:
+      onTxDone(e);
+      break;
+    case EventType_t::TxFailed:
+      onTxFailed(e);
       break;
     default:
       LOG_W(TAG, "process(): unknown event %d", (int)e.type);
@@ -230,12 +237,29 @@ void App::onConfigChanged(const Event &e) {
     _sensorSetup.apply(next.sensor);
   }
 
+  if (next.txPowerDbm != prev.txPowerDbm) {
+    _link.setTxPower(next.txPowerDbm);  // the link task logs when it is applied
+  }
+
   LOG_D(TAG, "config changed (field %ld)", (long)e.val);
+}
+
+void App::onTxDone(const Event &e) {
+  _state.txDone++;
+  LOG_T(TAG, "tx done: type %u seq %u", (unsigned)((e.val >> 16) & 0xFF), (unsigned)(e.val & 0xFFFF));
+}
+
+void App::onTxFailed(const Event &e) {
+  _state.txFailed++;
+  // stage 6: faultMask radio bit
+  LOG_W(TAG, "tx failed: type %u rc %u (%lu failed)", (unsigned)((e.val >> 16) & 0xFF),
+        (unsigned)(e.val & 0xFF), (unsigned long)_state.txFailed);
 }
 
 AppSettings App::settingsFrom(const services::Config &cfg) {
   AppSettings s;  // fields not in the config keep the defaults
   s.reportPeriodS = cfg.reportPeriodS;
+  s.txPowerDbm = (int8_t)cfg.txPowerDbm;
   return s;
 }
 
@@ -259,8 +283,15 @@ void App::stopReport() {
 }
 
 void App::sendReport(const PresenceReport &r) {
-  // stage 5: Link
   LOG_I(TAG, "REPORT min %u max %u cm, %u %%, %u s", r.distMinCm, r.distMaxCm, r.presencePct, r.periodS);
+
+  proto::ReportPayload p = {};
+  p.flags = 0;  // phase 1: continuous values
+  p.distMinCm = r.distMinCm;
+  p.distMaxCm = r.distMaxCm;
+  p.presencePct = r.presencePct;
+  p.periodS = r.periodS;
+  _link.sendReport(p);  // false = txq full, Link logs it
 }
 
 }  // namespace app
