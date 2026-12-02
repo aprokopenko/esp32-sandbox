@@ -26,29 +26,25 @@ struct TxMsg {
   uint8_t payload[proto::MAX_PAYLOAD];
 };
 
-// The radio link (PROTOCOL.md, sections 1, 5, 7). Owns the radio and SEQ.
-// Own task: waits on txq. For each message: SEQ+1 -> frame -> CAD (+ back-off) -> TX ->
-// wait for DIO0 (2 x time on air) -> sleep(). Result to app as TxDone / TxFailed.
+// The radio link. Owns the radio and SEQ: after begin() only the link task uses the radio.
+// Own task: waits on txq, sends one message at a time (CAD + back-off, TX, wait for DIO0, sleep).
+// Result to app as TxDone / TxFailed.
 // ALERT goes 3 times with the same SEQ, with a random pause 1..3 s. The task waits in the pauses
 // (up to ~6 s): frames that come meanwhile wait in the queue. ALERTs are rare, so this is OK.
 //
 // SEQ goes on after a reboot. It is reserved in blocks of SEQ_BLOCK: NVS keeps the first SEQ that is
-// not reserved yet ("link"/"seq"). At start: SEQ = stored value, save stored + SEQ_BLOCK. When SEQ reaches
-// the end of the block: save the next block. So one NVS write per SEQ_BLOCK frames + one per boot.
+// not reserved yet. So one NVS write per SEQ_BLOCK frames + one per boot.
 // After a reboot SEQ jumps forward (up to SEQ_BLOCK): the receiver sees a gap + a new HEALTH = reboot.
 // A failed save: WARN, sending goes on (the next boot may repeat some SEQ values).
-//
-// Order in setup(): nvs.begin() -> radio.begin() (RADIO_INIT_TRIES; a failed radio is ok) ->
-// Link link(radio, nvs, src) -> setEvents() -> begin().
 class Link {
 public:
-  // src: device id, from the caller (bootInfo.devId()). Link does not know where it comes from.
+  // src: device id. Link does not know where it comes from.
   Link(drivers::Radio &radio, drivers::BlobStore &store, uint16_t src);
 
   // TxDone / TxFailed to app. No queue: nobody is told.
   void setEvents(QueueHandle_t events);
 
-  // Loads SEQ and reserves the first block, txq + task, setIrqTask() on the radio.
+  // A failed radio is ok here: every frame then ends with RadioError.
   bool begin();
 
   // Called from app. Never block: false = txq full, the message is dropped (WARN).
@@ -117,17 +113,16 @@ private:
 
   bool enqueue(proto::MsgType type, const uint8_t *payload, uint8_t len);
 
-  void loadSeq();                       // begin(): NotFound -> 0; then reserveSeq()
-  void reserveSeq();                    // _seqEnd = _seq + SEQ_BLOCK, save it
-  uint16_t nextSeq();                   // _seq++; at _seqEnd -> reserveSeq() first
-  void applyTxPower();                  // before TX: _txPowerWanted != _txPowerApplied -> radio; also after a re-init
+  void loadSeq();
+  void reserveSeq();
+  uint16_t nextSeq();
+  void applyTxPower();                  // also after a re-init: the radio has the start value again
 
   static void taskEntry(void *arg);
-  void task();                          // TWDT add; loop: queue (max TASK_WAIT_MS) -> handle, feed TWDT
-  void handle(const TxMsg &msg);        // SEQ+1, build, transmit (ALERT: ALERT_SENDS times, same SEQ)
+  void task();
+  void handle(const TxMsg &msg);
 
-  // applyTxPower() -> CAD with back-off -> clear notify -> startTransmit -> wait notify ->
-  // finishTransmit -> sleep. Timeout -> radio begin() again. Dev: frame as hex to the log.
+  // Timeout -> radio begin() again: a stuck chip does not stop all next frames.
   LinkTxRc transmit(const uint8_t *frame, size_t len);
 
   void fire(EventType_t type, int32_t val);  // to app, never blocks

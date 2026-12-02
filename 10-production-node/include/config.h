@@ -15,7 +15,7 @@ constexpr uint8_t CS0_PIN = 18;
 constexpr uint8_t DIO0_PIN = 26;
 constexpr uint8_t NRST_PIN = 23;
 
-// LoRa PHY (PROTOCOL.md, section 1). Fixed until a reboot. Never changed over the radio: the link is one way.
+// LoRa PHY. Fixed until a reboot. Never changed over the radio: the link is one way.
 // If you change SF/BW, check the duty cycle again.
 constexpr float LORA_FREQ_MHZ = 868.3f;      // EU sub-band 868.0..868.6, 1 % duty cycle
 constexpr float LORA_BW_KHZ = 250.0f;

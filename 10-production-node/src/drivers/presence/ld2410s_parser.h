@@ -66,8 +66,8 @@ private:
   Ld2410sFrame _frame;
   uint32_t _errors = 0;
 
-  bool startFrame(uint8_t b);  // Sync: picks the frame type by the first byte
-  void dropFrame();            // _errors++, back to Sync
+  bool startFrame(uint8_t b);  // picks the frame type by the first byte
+  void dropFrame();
 };
 
 }  // namespace drivers

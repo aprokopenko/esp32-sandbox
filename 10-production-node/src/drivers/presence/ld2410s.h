@@ -106,27 +106,27 @@ private:
 
   static void taskEntry(void *arg);
   // Watched by the TWDT. A silent module is SENSOR_LOST (app), not a watchdog reboot: the wait has a timeout.
-  void task();                                  // waits on a notify (or TASK_WAIT_MS), reads bytes, feeds the parser
-  void handleFrame(const Ld2410sFrame &f);      // report -> _frameCb; progress -> calib; ACK -> _ack*, give _ackReady
-  void handleProgress(uint8_t progress);        // log every 10 %, _calibCb, Done at 100
-  void checkCalibTimeout();                     // Failed on no progress / no 100 in time
-  void logRaw(const Ld2410sFrame &f);           // dev: one log line per frame
+  void task();
+  void handleFrame(const Ld2410sFrame &f);
+  void handleProgress(uint8_t progress);
+  void checkCalibTimeout();
+  void logRaw(const Ld2410sFrame &f);
 
   // Low level. All below must hold _cmdLock.
   void sendFrame(uint16_t cmd, const uint8_t *value, uint16_t valueLen);
-  // sendFrame + wait for the ACK. The ACK value stays in _ackValue / _ackLen until the next command.
+  // The ACK value stays in _ackValue / _ackLen until the next command.
   AckResult command(uint16_t cmd, const uint8_t *value = nullptr, uint16_t valueLen = 0,
                     uint32_t timeoutMs = ACK_TIMEOUT_MS);
-  // command() inside a config session: on NotInConfig -> enterConfig() and repeat once.
+  // The module may close the config session by itself: on NotInConfig -> enterConfig() and repeat once.
   bool configCommand(uint16_t cmd, const uint8_t *value = nullptr, uint16_t valueLen = 0,
                      uint32_t timeoutMs = ACK_TIMEOUT_MS);
 
   bool enterConfig();
   bool exitConfig();                            // NotInConfig is OK here: the module is already out
-  bool readVersion();                           // fills _fw from the last 6 bytes of the ACK value
+  bool readVersion();                           // the version is in the last 6 bytes of the ACK value
   bool setMinimalMode();
-  bool writeParams(const SensorParams &params); // one CMD_WRITE_PARAMS with 3 params (18 bytes)
-  bool readParams(SensorParams &out);           // one CMD_READ_PARAMS for the same 3 params
+  bool writeParams(const SensorParams &params);
+  bool readParams(SensorParams &out);
 };
 
 }  // namespace drivers

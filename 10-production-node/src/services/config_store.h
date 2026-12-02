@@ -44,7 +44,7 @@ struct ConfigField {
   int32_t def;
 };
 
-// What load() found. For the log and the POST nvs bit (stage 6).
+// What load() found. For the log and the POST nvs bit.
 enum class ConfigLoadRc : uint8_t {
   Ok,        // blob read, same version, all fields valid
   Migrated,  // older cfg_version: migrated and saved
@@ -72,8 +72,7 @@ public:
 
   explicit ConfigStore(drivers::BlobStore &store);
 
-  // In setup(), before any task reads the config. Steps: defaults → copy min(size) bytes →
-  // migrate from the stored version → validate → save if anything changed.
+  // In setup(), before any task reads the config. Saves when anything changed (migration, fixed values).
   // A stored version newer than CFG_VERSION (rollback to old firmware): the fields we know are kept.
   ConfigLoadRc load();
 
@@ -102,7 +101,7 @@ public:
   // config ver <n>: writes the blob with another cfg_version, RAM is not changed. Reboot to test a migration.
   bool writeVersion(uint16_t ver);
   // config stress <n>: n saves, report_period_s 30 and 60 one after the other, a log line per save.
-  // Test 5A: cut the power while it runs. Blocks the caller for the whole time.
+  // Cut the power while it runs: after a reboot the value must be 30 or 60. Blocks the caller.
   void stress(uint16_t count);
 #endif
 
@@ -118,19 +117,19 @@ private:
   drivers::BlobStore &_store;
   QueueHandle_t _events = nullptr;
   SemaphoreHandle_t _lock = nullptr;
-  Config _cfg = {};                     // defaults() in load()
+  Config _cfg = {};
   uint16_t _storedVersion = 0;
 
   static Config defaults();
   static void setValue(Config &cfg, const ConfigField &f, int32_t v);
   static uint16_t sizeOfVersion(uint16_t ver);  // payload size of an older cfg_version (end of its last field)
-  // Out of range → default + WARN. Returns the number of fixed fields.
+  // Returns the number of fixed fields.
   static uint8_t validate(Config &cfg);
-  // migrate_N(): from version N to N+1. Empty while fields are only added.
+  // From version N to N+1. Empty while fields are only added.
   static void migrate(Config &cfg, uint16_t fromVersion);
 
-  bool save(const Config &cfg);         // header + cfg as one blob, one setBlob()
-  void notify(int32_t fieldIdx);        // ConfigChanged to app, never blocks
+  bool save(const Config &cfg);         // one setBlob(): atomic on a power loss
+  void notify(int32_t fieldIdx);        // waits up to NOTIFY_WAIT_MS for a place in the queue
 };
 
 }  // namespace services

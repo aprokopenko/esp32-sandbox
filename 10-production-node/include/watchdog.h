@@ -3,10 +3,10 @@
 #include <esp_err.h>
 #include "config.h"
 
-// Task watchdog (TWDT), the same as in 09-watchdog.
+// Task watchdog (TWDT).
 // A task that must be watched calls esp_task_wdt_add(nullptr) at its start
 // and esp_task_wdt_reset() in its loop, at least every WATCHDOG_TIMEOUT_MS.
-// Watched in phase 1: app, sensor, link (see IMPLEMENTATION.md, Tasks).
+// Watched: app, sensor, link.
 
 namespace watchdog {
 

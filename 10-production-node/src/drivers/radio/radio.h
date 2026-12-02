@@ -24,7 +24,7 @@ public:
   // Init with the modulation settings, then sleep(). Can be called again to re-init after a TX timeout.
   virtual bool begin() = 0;
 
-  // Chip version register. 0 = no answer. For POST (stage 6).
+  // Chip version register. 0 = no answer.
   virtual uint8_t chipVersion() = 0;
 
   virtual RadioOpRc setTxPower(int8_t dbm) = 0;

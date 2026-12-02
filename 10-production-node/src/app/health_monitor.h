@@ -17,8 +17,8 @@ struct HealthSettings {
   uint8_t sensorLostS;
 };
 
-// Node health: POST and fault masks, sensor monitoring, HEALTH and the ALERTs about faults
-// (IMPLEMENTATION.md, "Sensor monitoring", "Self-test"). Owns the check timer (always on).
+// Node health: POST and fault masks, sensor monitoring, HEALTH and the ALERTs about faults.
+// Owns the check timer (always on).
 // App task only (all methods), except the timer callback, which only posts CheckTimer.
 //
 // Alerts it sends: SENSOR_LOST / SENSOR_OK (once per change), POST_FAIL (critical POST bit).
@@ -30,32 +30,28 @@ public:
   // Creates the timer (stopped). false: no timer.
   bool begin(const HealthSettings &s);
 
-  // App task start: lastFrame = now (a full sensorLostS from now), FAULT_CFG_DEFAULTS from SelfTest,
-  // POST result -> HEALTH (+ ALERT), timer on.
+  // At the app task start: HEALTH with the POST result, timer on.
+  // The sensor gets a full sensorLostS from now, not from 0.
   void start(uint32_t nowMs);
 
-  // From App on ConfigChanged. Check period -> timer (always on, restart from now is ok).
-  // A saved config change also clears FAULT_CFG_DEFAULTS: the config in flash is valid now.
   void setSettings(const HealthSettings &s);
+  // A saved config change: the config in flash is valid now, FAULT_CFG_DEFAULTS is cleared.
   void configSaved();
 
-  // SensorFrame or SensorCalib: the sensor is alive. Was lost -> SENSOR_OK.
+  // A frame or a calibration progress frame.
   void onSensorAlive(uint32_t tMs);
 
-  // CheckTimer: checkSensor(); HEALTH when healthPeriodMin is due.
   void onTimer(uint32_t tMs);
 
   // Also from App on ReportTimer: while somebody is present the delay is <= report period.
-  // No frame for sensorLostS -> FAULT_SENSOR_LOST, ERROR line, ALERT SENSOR_LOST (once).
   void checkSensor(uint32_t nowMs);
 
-  void onTxDone();                         // counter; clears FAULT_RADIO
-  void onTxFailed(services::LinkTxRc rc);  // counter; Timeout / RadioError -> FAULT_RADIO
+  void onTxDone();
+  void onTxFailed(services::LinkTxRc rc);  // ChannelBusy is not a fault
 
-  // `self-test`: quickCheck() -> HEALTH (+ ALERT). Returns the mask for the console answer.
+  // Returns the mask for the console answer.
   uint16_t selfTest(uint32_t nowMs);
 #if BUILD_DEV
-  // `post fail <bit>`: forceFail(bit), then as selfTest().
   uint16_t postFail(uint8_t bit, uint32_t nowMs);
 #endif
 
@@ -79,11 +75,9 @@ private:
 
   static void timerCb(TimerHandle_t timer);  // timer task: only post
 
-  // Frames again: clear the bit, INFO line, ALERT SENSOR_OK (arg: s it was lost).
   void sensorOk(uint32_t nowMs);
-  // postMask = mask, HEALTH, ALERT POST_FAIL when (mask & SelfTest::CRITICAL).
+  // The same path at start and after `self-test` / `post fail`.
   void reportPost(uint16_t mask, uint32_t nowMs);
-  // HealthPayload from BootInfo, masks, battery.read().mv, CFG_VERSION -> _link.sendHealth().
   void sendHealth(uint32_t nowMs);
 };
 

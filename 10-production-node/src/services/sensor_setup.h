@@ -13,7 +13,7 @@ enum class SensorApplyRc : uint8_t {
 };
 
 // Brings the module to the wanted params with as few writes to its flash as possible.
-// Keeps a record of what was written last time: BlobStore namespace "sens", key "applied".
+// Keeps a record of what was written last time.
 // What params are wanted is not decided here: they come from the config (app passes them).
 // Not thread safe, and the calls block for seconds (sensor commands): call only from the app task.
 // `config reset` does not touch the record: the next apply() compares and writes what changed.
@@ -29,7 +29,7 @@ public:
   // and the record gets calibrated = true.
   SensorApplyRc calibrationDone(const drivers::SensorParams &next);
 
-  // Auto threshold was done at least once with this module (from the record). For HEALTH / POST later.
+  // Auto threshold was done at least once with this module (from the record).
   bool calibrated();
 
 private:

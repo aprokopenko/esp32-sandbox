@@ -7,18 +7,16 @@ namespace services {
 
 // Facts about this boot and this device: reset reason, boot counter, device id, firmware hash.
 // Read once in begin(), then read-only: safe to read from any task.
-// NVS: "boot"/"boot_count" (u16), "ident"/"dev_id" (u16). Not touched by `config reset`.
-// Stage 8 adds "boot"/"ota_pending" and the rollback check (ALERT OTA_ROLLBACK).
-// Phase 2 (deep sleep) may add an RTC copy of the counter: a wake from sleep is not a boot.
+// Its NVS keys are not touched by `config reset`.
 class BootInfo {
 public:
   explicit BootInfo(drivers::BlobStore &store);
 
   // In setup() right after nvs.begin(), before Link (it needs devId()).
-  // boot_count + 1 and save (a failed save: WARN, the counter in RAM still counts this boot).
+  // A failed save of the counter: WARN, the counter in RAM still counts this boot.
   // dev_id: from NVS; not there -> 2 low bytes of the MAC, saved. So the id stays the same
-  // also when the board is changed and the NVS is copied, and it can be set by hand later.
-  // Logs one INFO line: reason, boot count, dev id. WARN when the reason is a crash (panic, WDT, brownout).
+  // also when the board is changed and the NVS is copied, and it can be set by hand.
+  // WARN in the log when the reset reason is a crash.
   void begin();
 
   esp_reset_reason_t resetReason() const { return _resetReason; }
@@ -46,8 +44,8 @@ private:
   uint16_t _bootCount = 0;
   uint16_t _devId = 0;
 
-  void countBoot();   // load, +1, save
-  void loadDevId();   // load, or make from the MAC and save
+  void countBoot();
+  void loadDevId();
 };
 
 }  // namespace services

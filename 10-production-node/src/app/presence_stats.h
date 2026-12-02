@@ -6,7 +6,7 @@
 
 namespace app {
 
-// The REPORT payload values (PROTOCOL.md, REPORT 0x01), without radio framing.
+// The REPORT payload values, without radio framing.
 struct PresenceReport {
   bool seenInPeriod;     // somebody was present at least once in the period
   uint16_t distMinCm;    // only from frames with presence

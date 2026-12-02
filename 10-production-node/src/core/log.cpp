@@ -12,7 +12,7 @@ void Log::begin(Print &serial, LogLevel runtimeLevel, uint8_t taskPriority, uint
     taskEntry,
     "log_printer",
     TASK_STACK,
-    nullptr, // args
+    nullptr,
     taskPriority,
     &_task,
     taskCore
@@ -42,12 +42,11 @@ void Log::write(LogLevel lvl, const char *tag, const char *fmt, ...) {
 void Log::vwrite(LogLevel lvl, const char *tag, const char *fmt, va_list args) {
   if (xPortInIsrContext()) return;   // no logging from an ISR
 
-  // runtime log filter, Out never filtered
   if (lvl > _level && lvl != LogLevel::Out) {
     return;
   }
 
-  // format text
+  // Formatted here, in the caller task: the log task only copies and prints.
   Record r = Record{
     .t_ms = millis(),
     .lvl = lvl,
@@ -55,14 +54,13 @@ void Log::vwrite(LogLevel lvl, const char *tag, const char *fmt, va_list args) {
   strlcpy(r.tag, tag, sizeof(r.tag));
   vsnprintf(r.text, sizeof(r.text), fmt, args);
 
-  // under lock write new ring element
   vPortEnterCritical(&_lock);
   if (_head - _printed >= RING_SIZE) {
+    // Ring full: the oldest unprinted record is lost, the newest one is kept.
     _dropped++;
     _printed++;
   }
 
-  // create new entry
   _ring[_head % RING_SIZE] = r;
 
   _head++;
@@ -102,10 +100,9 @@ void Log::task() {
 
   for (;;) {
     while (_printed != _head) {
-      // copy printed object under lock and increment _printed
+      // Copy under the lock, print outside it: printing is slow.
       vPortEnterCritical(&_lock);
-      Record &slot = _ring[_printed % RING_SIZE]; // alias
-      r = slot;
+      r = _ring[_printed % RING_SIZE];
       _printed++;
       uint32_t dropped = _dropped;  // read together with the record: the gap is right before it
       vPortExitCritical(&_lock);
@@ -162,7 +159,7 @@ void Log::printDump(uint16_t n) {
     n = RING_SIZE;
   }
 
-  // 1. walk back from the newest record until n log records (not console answers) are found
+  // Walk back until n log records are found: console answers are in the ring too, but not counted.
   uint32_t start = head;
   uint16_t found = 0;
   while (found < n && head - start < available) {
@@ -173,12 +170,11 @@ void Log::printDump(uint16_t n) {
     }
   }
 
-  // 2. print them oldest first
   _serial->printf("===== log dump: last %u records =====\n", found);
   for (uint32_t pos = start; pos != head; pos++) {
     readSlot(pos, r);
     if (r.lvl == LogLevel::Out) {
-      continue;  // skip console answers
+      continue;
     }
     printRecord(r);
   }

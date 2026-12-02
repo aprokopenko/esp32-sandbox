@@ -12,7 +12,7 @@
 namespace services {
 
 // Reads lines from a Stream, finds the command in the table, calls its handler.
-// A handler never touches the device state: it calls a service or (later) sends a Cmd event to app.
+// A handler never touches the device state: it calls a thread-safe service or sends a Cmd event to app.
 // Every command answers through core::Log::out(), never writes to the Stream directly.
 class Console {
 public:
@@ -60,27 +60,27 @@ private:
   bool _overflow = false;    // line too long: drop bytes until the end of the line
 
   static void taskEntry(void *arg);
-  void task();               // waits on a notify, reads bytes, builds lines
+  void task();
   bool feed(char c);         // true when a full line is in _line
-  void reset();         // true when a full line is in _line
-  void dispatch(char *line); // finds the command, (this->*cmd.handler)(args)
-  // Cmd event to app. false: no queue or the queue is full (answer ERR). app gives the real answer.
+  void reset();
+  void dispatch(char *line);
+  // false: no queue or the queue is full (answers ERR itself). Otherwise app gives the answer.
   bool sendCmd(CmdId id, uint16_t arg = 0);
 
-  // Handlers
+  // Handlers. Usage text: the help column in COMMANDS[].
   void cmdHelp(uint8_t argc, char* argv[]);
   void cmdVersion(uint8_t argc, char* argv[]);
   void cmdLogDump(uint8_t argc, char* argv[]);
   void cmdSensorCalib(uint8_t argc, char* argv[]); // dev and prod: needed at every new place
-  void cmdConfigGet(uint8_t argc, char* argv[]);   // one line per field: name value (min..max, default d)
-  void cmdConfigSet(uint8_t argc, char* argv[]);   // config set <name> <value> → OK old -> new | ERR <reason>
+  void cmdConfigGet(uint8_t argc, char* argv[]);
+  void cmdConfigSet(uint8_t argc, char* argv[]);
   void cmdConfigReset(uint8_t argc, char* argv[]);
-  void cmdSelfTest(uint8_t argc, char* argv[]);    // Cmd SelfTest -> app answers with the mask
+  void cmdSelfTest(uint8_t argc, char* argv[]);
 #if BUILD_DEV
-  void cmdPostFail(uint8_t argc, char* argv[]);     // post fail <bit 0..3> -> Cmd PostFail, app answers
-  void cmdSensorRaw(uint8_t argc, char* argv[]); // sensor raw [on|off]
-  void cmdConfigVer(uint8_t argc, char* argv[]);    // config ver <n>
-  void cmdConfigStress(uint8_t argc, char* argv[]); // config stress [n]
+  void cmdPostFail(uint8_t argc, char* argv[]);
+  void cmdSensorRaw(uint8_t argc, char* argv[]);
+  void cmdConfigVer(uint8_t argc, char* argv[]);
+  void cmdConfigStress(uint8_t argc, char* argv[]);
 #endif
 };
 

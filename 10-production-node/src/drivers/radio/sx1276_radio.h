@@ -6,10 +6,8 @@
 
 namespace drivers {
 
-// LoRa modulation settings. Copied in the constructor, never changed at runtime:
-// a new value = save it, reboot (not planned yet; now the values come from config.h).
-// Never changed over the radio: the link is one way, a wrong remote change cannot be undone.
-// Note: SF / BW change the time on air. Check the duty cycle (PROTOCOL.md, section 7) before a change.
+// LoRa modulation settings. Copied in the constructor, never changed at runtime.
+// Note: SF / BW change the time on air. Check the duty cycle before a change.
 // Fixed in begin(), not here: explicit header, LoRa CRC on.
 struct LoraPhy {
   float freqMhz;
@@ -18,7 +16,7 @@ struct LoraPhy {
   uint8_t cr;         // 5 = 4/5
   uint8_t syncWord;
   uint16_t preamble;
-  int8_t txPowerDbm;  // start value; Link sets tx_power_dbm from the config later
+  int8_t txPowerDbm;  // start value; Link sets tx_power_dbm from the config
 };
 
 struct Sx1276Pins {
@@ -40,13 +38,12 @@ public:
 
   Sx1276Radio(SPIClass &spi, const Sx1276Pins &pins, const LoraPhy &phy);
 
-  // SPI.begin() with our pins (first call only), chip.begin() with _phy, sync word, CRC on,
-  // setPacketSentAction(onDio0), sleep(). Logs the RadioLib error code on fail.
+  // Logs the RadioLib error code on fail.
   bool begin() override;
   uint8_t chipVersion() override;  // register 0x42 (RegVersion)
   RadioOpRc setTxPower(int8_t dbm) override;
   // Not RadioLib scanChannel(): it waits for DIO0 without a timeout and reads "busy" from DIO1 (not wired).
-  // Here: startChannelScan() -> wait DIO0 up to CAD_TIMEOUT_MS -> busy flag from the IRQ register.
+  // Own CAD: wait for DIO0 with CAD_TIMEOUT_MS, the busy flag from the IRQ register.
   RadioOpRc scanChannel() override;
   RadioOpRc startTransmit(const uint8_t *data, size_t len) override;
   RadioOpRc finishTransmit() override;
@@ -67,9 +64,9 @@ private:
   bool _spiStarted = false;
 
   static Sx1276Radio *_instance;
-  static void IRAM_ATTR onDio0();  // vTaskNotifyGiveFromISR(_instance->_irqTask)
+  static void IRAM_ATTR onDio0();
 
-  static RadioOpRc rc(int16_t radioLibState);  // RADIOLIB_ERR_NONE -> Ok, ... ; logs others
+  static RadioOpRc rc(int16_t radioLibState);  // logs RadioLib errors
 };
 
 }  // namespace drivers

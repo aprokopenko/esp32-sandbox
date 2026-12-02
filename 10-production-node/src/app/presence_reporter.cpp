@@ -104,7 +104,7 @@ void PresenceReporter::send(const PresenceReport &r) {
   LOG_I(TAG, "REPORT min %u max %u cm, %u %%, %u s", r.distMinCm, r.distMaxCm, r.presencePct, r.periodS);
 
   proto::ReportPayload p = {};
-  p.flags = 0;  // phase 1: continuous values
+  p.flags = 0;  // continuous values, not sampled
   p.distMinCm = r.distMinCm;
   p.distMaxCm = r.distMaxCm;
   p.presencePct = r.presencePct;

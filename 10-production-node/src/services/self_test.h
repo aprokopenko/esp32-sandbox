@@ -9,7 +9,7 @@
 
 namespace services {
 
-// POST (IMPLEMENTATION.md, "Self-test"). A table, not a chain of ifs: a new check is one row.
+// POST. A table, not a chain of ifs: a new check is one row.
 // The result is a bit mask (proto::POST_*), 0 = all OK. A failed block never stops the start-up:
 // it sets its bit and writes an ERROR line ("post" tag).
 //
@@ -34,10 +34,9 @@ public:
   void setConfigResult(ConfigLoadRc rc) { _cfgRc = rc; }
 
   // In setup(): after radio.begin() and sensor.begin(), BEFORE link.begin() (then the link task
-  // owns the radio). All rows. Logs the mask (INFO when 0, ERROR otherwise). Returns mask().
+  // owns the radio).
   uint16_t scan();
 
-  // `self-test`, from the app task: the "quick" rows. Returns mask().
   uint16_t quickCheck();
 
   uint16_t mask() const { return _mask; }
@@ -45,12 +44,11 @@ public:
   // The bits that are worth an ALERT POST_FAIL (sensor, radio). Power and nvs are only flags.
   static constexpr uint16_t CRITICAL = proto::POST_SENSOR | proto::POST_RADIO;
 
-  // Config defaults in use: the nvs row failed with Defaults or StoreError. For fault_mask bit 2.
+  // Config defaults in use: the nvs row failed with Defaults or StoreError.
   bool configDefaults() const;
 
 #if BUILD_DEV
-  // `post fail <bit>` (app task): this bit stays set in every result until a reboot,
-  // also for rows that quickCheck() does not run. RAM only.
+  // This bit stays set in every result until a reboot, also for rows that quickCheck() does not run.
   void forceFail(uint8_t bit);
 #endif
 
@@ -58,10 +56,10 @@ private:
   static constexpr uint8_t BAT_MIN_PCT = 5;  // below: the node will stop soon
 
   struct Check {
-    const char *name;           // for the log: "power"
+    const char *name;
     uint16_t bit;               // proto::POST_*
     bool quick;                 // quickCheck() runs it
-    bool (SelfTest::*fn)();     // true = OK
+    bool (SelfTest::*fn)();     // true = OK; logs the details (value, rc) on fail
   };
   static const Check CHECKS[];
   static const uint8_t CHECKS_COUNT;
@@ -73,12 +71,10 @@ private:
   ConfigLoadRc _cfgRc = ConfigLoadRc::StoreError;  // not set = not read
   uint16_t _mask = 0;
 #if BUILD_DEV
-  uint16_t _forced = 0;         // OR-ed into _mask after each run
+  uint16_t _forced = 0;
 #endif
 
-  // One row: run it, set or clear its bit, ERROR line on fail (with the value: %, mV, version, rc).
   void runCheck(const Check &c);
-  // scan() / quickCheck(): the rows (all or quick), + forced bits, log line with the mask.
   uint16_t run(bool quickOnly);
 
   bool checkPower();

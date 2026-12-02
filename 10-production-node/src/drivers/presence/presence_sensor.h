@@ -55,7 +55,7 @@ public:
   // Starts auto threshold. true = the module took the command. The result comes through onCalib().
   virtual bool calibrate(uint16_t scanS) = 0;
   virtual bool calibrating() const = 0;
-  // For POST: enable config -> ACK -> end config. Note: the module restarts detection after it.
+  // The module answers: enable config -> ACK -> end config. Note: the module restarts detection after it.
   virtual bool ping() = 0;
 
   // Set before begin(): the task reads the callbacks without a lock.

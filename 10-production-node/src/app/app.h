@@ -32,26 +32,14 @@ struct AppSettings {
 // App itself keeps: settings (ConfigChanged -> each module), commands, sensor params and calibration.
 // All modules run in this task: they own their state, no locks. They do not know each other:
 // every link between them is in process().
-//
-// Order in setup():
-//   1. nvs.begin(), bootInfo.begin(), config.load() -> rc
-//   2. bus.begin(EVENT_QUEUE_LEN)
-//   3. radio.begin() (RADIO_INIT_TRIES), battery.begin()
-//   4. Link link(radio, nvs, bootInfo.devId()), link.setEvents(bus.queue())   -- no begin() yet
-//   5. PresenceReporter reporter(link, bus); HealthMonitor health(..., bus)
-//   6. App app(sensor, config, sensorSetup, link, reporter, health, bus) -- sensor callbacks; before sensor.begin()
-//   7. sensor.begin()
-//   8. selfTest.setConfigResult(rc), selfTest.scan()   -- the radio is still free here
-//   9. link.begin()                -- from now on the link task owns the radio
-//  10. config.setEvents(bus.queue())
-//  11. app.begin()                -- settings from config, modules begin(), task.
-//                                     The task at start: sensor params sync, health.start().
 // app decides WHEN the sensor params are written; SensorSetup decides IF a write is needed.
 class App {
 public:
+  // Sets the sensor callbacks: build it before sensor.begin().
   App(drivers::PresenceSensor &sensor, services::ConfigStore &config, services::SensorSetup &sensorSetup,
       services::Link &link, PresenceReporter &reporter, HealthMonitor &health, EventBus &bus);
 
+  // After link.begin() and selfTest.scan(): the task sends HEALTH with the POST result at once.
   bool begin();
 
 private:
@@ -72,19 +60,12 @@ private:
   AppSettings _settings;
 
   static void taskEntry(void *arg);
-  // TWDT add; sensor params sync; health.start(); loop: queue (QUEUE_WAIT_MS) -> process, feed TWDT,
-  // log new drops.
   void task();
-  void process(const Event &e);      // the routing table: a switch, a few calls per event
+  void process(const Event &e);
 
-  // Running -> reporter.pause(); Done -> sensorSetup.calibrationDone(), reporter.resume();
-  // Failed -> ERROR line, reporter.resume().
   void onSensorCalib(const Event &e);
-  // SensorCalib / SensorRaw: here. SelfTest / PostFail: health, answer with the mask.
   void onCmd(const Event &e);
-  // Compare all settings, give each module its part: report period -> reporter,
-  // HealthSettings -> health (+ configSaved()), sensor params -> sensorSetup, tx power -> link,
-  // log level -> Log.
+  // Compares all settings with the old ones: the event does not say which field changed after a reset.
   void onConfigChanged(const Event &e);
 
   static AppSettings settingsFrom(const services::Config &cfg);

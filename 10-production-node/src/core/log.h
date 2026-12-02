@@ -36,7 +36,6 @@ public:
     char text[TEXT_LEN];
   };
 
-  // ring, log task.
   static void begin(Print& serial, LogLevel runtimeLevel, uint8_t taskPriority = 1, uint8_t taskCore = 1);
 
   static void setLevel(LogLevel lvl);
@@ -69,11 +68,11 @@ private:
   static inline volatile int32_t _dumpRequest = -1;
 
   static void taskEntry(void *arg);
-  static void task();                          // waits on a notify, prints new records
+  static void task();
   static void printRecord(const Record &r);    // the only place that writes to Serial
   static void printDump(uint16_t n);
   static void printDropped(uint32_t lost, uint32_t total);
-  static void readSlot(uint32_t pos, Record &out);  // copy of _ring[pos % RING_SIZE] under lock
+  static void readSlot(uint32_t pos, Record &out);  // under the lock: the writer may overwrite the slot
   static const char *levelName(LogLevel lvl);
 };
 

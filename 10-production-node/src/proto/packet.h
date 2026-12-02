@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-// Radio frame format, see PROTOCOL.md. Pure logic: no Arduino, no FreeRTOS, so it can be tested on the PC
+// Radio frame format. Pure logic: no Arduino, no FreeRTOS, so it can be tested on the PC
 // and checked against bin/decode.py.
 // All multi-byte fields are little-endian. Payloads are encoded field by field, never by memcpy of a struct:
 // the struct layout (padding, byte order) is not the wire format.
@@ -41,10 +41,10 @@ enum class AlertCode : uint8_t {
 constexpr uint8_t ALERT_CODE_MAX = 0x04;  // size of per-code tables: ALERT_CODE_MAX + 1
 
 // REPORT flags
-constexpr uint8_t REPORT_FLAG_SAMPLED = 1 << 2;  // phase 2: values sampled between sleeps
+constexpr uint8_t REPORT_FLAG_SAMPLED = 1 << 2;  // values sampled between sleeps
 
-// HEALTH post_mask: self-test blocks (PROTOCOL.md, "Bit masks"). 0 = all OK.
-constexpr uint16_t POST_POWER = 1 << 0;   // battery voltage out of range
+// HEALTH post_mask: self-test blocks. 0 = all OK.
+constexpr uint16_t POST_POWER = 1 << 0;   // battery level too low
 constexpr uint16_t POST_NVS = 1 << 1;     // config not read, defaults in use
 constexpr uint16_t POST_SENSOR = 1 << 2;  // no answer from the sensor
 constexpr uint16_t POST_RADIO = 1 << 3;   // radio chip version is wrong
@@ -53,7 +53,7 @@ constexpr uint16_t POST_RADIO = 1 << 3;   // radio chip version is wrong
 constexpr uint16_t FAULT_SENSOR_LOST = 1 << 0;   // no sensor frames for sensor_lost_s
 constexpr uint16_t FAULT_RADIO = 1 << 1;         // the last TX failed (timeout / driver error)
 constexpr uint16_t FAULT_CFG_DEFAULTS = 1 << 2;  // config defaults in use
-constexpr uint16_t FAULT_OTA_PENDING = 1 << 3;   // stage 8: new firmware not confirmed yet
+constexpr uint16_t FAULT_OTA_PENDING = 1 << 3;   // new firmware not confirmed yet
 
 struct ReportPayload {
   uint8_t flags;
