@@ -10,20 +10,27 @@
 namespace services {
 
 // Version of the Config layout. +1 when a field is added (only at the end).
-constexpr uint16_t CFG_VERSION = 1;
+constexpr uint16_t CFG_VERSION = 2;
 
 // The user settings. Stored as one blob in NVS (namespace "cfg", key "cfg").
 // Rules:
 //   - fields are only added at the end; rename or reorder only together with a migrate step;
 //   - fixed-width types only, the layout is the flash format;
 //   - defaults come from FIELDS[], never from this struct.
+//   - a new field may land in the padding of the old struct (logLevel sits in the v1 pad byte):
+//     load() gives every field newer than the stored version its default, never the bytes from flash.
 struct Config {
   // v1
   uint16_t reportPeriodS;    // report_period_s    10..3600
-  uint16_t checkPeriodS;     // check_period_s     60..600   (stage 6)
-  uint16_t healthPeriodMin;  // health_period_min  1..1440   (stage 6)
-  uint8_t txPowerDbm;        // tx_power_dbm       2..14     (stage 5)
-  // v2 (stage 7): log_level, sensor_lost_s, sensor_max_gate, sensor_delay_s, sensor_rate_dhz
+  uint16_t checkPeriodS;     // check_period_s     60..600
+  uint16_t healthPeriodMin;  // health_period_min  1..1440
+  uint8_t txPowerDbm;        // tx_power_dbm       2..14
+  // v2
+  uint8_t logLevel;          // log_level          0..5
+  uint8_t sensorLostS;       // sensor_lost_s      2..60
+  uint8_t sensorMaxGate;     // sensor_max_gate    1..16
+  uint8_t sensorDelayS;      // sensor_delay_s     10..120
+  uint8_t sensorRateDhz;     // sensor_rate_dhz    5..80
 };
 
 // One row of the limits table. config get, config set, defaults() and validate() all use it.

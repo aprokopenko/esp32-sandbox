@@ -43,6 +43,11 @@ const ConfigField ConfigStore::FIELDS[] = {
   CFG_FIELD(checkPeriodS,    "check_period_s",    1, 60, 600,  60),
   CFG_FIELD(healthPeriodMin, "health_period_min", 1, 1,  1440, 15),
   CFG_FIELD(txPowerDbm,      "tx_power_dbm",      1, 2,  14,   14),
+  CFG_FIELD(logLevel,        "log_level",         2, 0,  5,    LOG_DEFAULT_LEVEL),  // dev 4, prod 2
+  CFG_FIELD(sensorLostS,     "sensor_lost_s",     2, 2,  60,   5),
+  CFG_FIELD(sensorMaxGate,   "sensor_max_gate",   2, 1,  16,   8),
+  CFG_FIELD(sensorDelayS,    "sensor_delay_s",    2, 10, 120,  10),
+  CFG_FIELD(sensorRateDhz,   "sensor_rate_dhz",   2, 5,  80,   20),
 };
 const uint8_t ConfigStore::FIELDS_COUNT = sizeof(FIELDS) / sizeof(FIELDS[0]);
 
@@ -88,6 +93,12 @@ ConfigLoadRc ConfigStore::load() {
     // Old fields in place, new fields keep the defaults from the code.
     size_t n = hdr.size < sizeof(Config) ? hdr.size : sizeof(Config);
     memcpy(&cfg, buf + sizeof(Header), n);
+    // The copy can cover a new field too: it may sit in the padding of the old struct.
+    for (uint8_t i = 0; i < FIELDS_COUNT; i++) {
+      if (FIELDS[i].ver > hdr.version) {
+        setValue(cfg, FIELDS[i], FIELDS[i].def);
+      }
+    }
 
     if (hdr.version < CFG_VERSION) {
       for (uint16_t v = hdr.version; v < CFG_VERSION; v++) {

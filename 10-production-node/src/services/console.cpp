@@ -93,7 +93,6 @@ const Console::Command Console::COMMANDS[] = {
   {"self-test", &Console::cmdSelfTest, "power + sensor again, HEALTH"},
 #if BUILD_DEV
   {"post fail", &Console::cmdPostFail, "post fail <0..3>: bit fails until reboot (dev)"},
-  {"log level", &Console::cmdLogLevel, "log level <0..5>: runtime log level (dev)"},
   {"sensor raw", &Console::cmdSensorRaw, "sensor raw [on|off]: log every frame (dev)"},
   {"config ver", &Console::cmdConfigVer, "config ver <n>: cfg_version in NVS (dev)"},
   {"config stress", &Console::cmdConfigStress, "config stress [n]: n saves, test 5A (dev)"},
@@ -378,27 +377,6 @@ void Console::cmdConfigReset(uint8_t argc, char* argv[]) {
 }
 
 #if BUILD_DEV
-void Console::cmdLogLevel(uint8_t argc, char* argv[]) {
-  if (argc == 0) {
-    Log::out("Log level: %u", (uint8_t)Log::level());
-    return;
-  }
-
-  ParseError err = ParseError::None;
-  int32_t n = parseLong(argv[0], err);
-  if (err != ParseError::None
-    || argc > 1
-    || n < 1
-    || n > 5
-  ) {
-    Log::out("ERR level: n must be 1..5.");
-    return;
-  }
-
-  Log::setLevel(static_cast<core::LogLevel>(n));
-  Log::out("OK Level set.");
-}
-
 void Console::cmdSensorRaw(uint8_t argc, char* argv[]) {
   uint16_t arg = 0;
   if (argc == 0) {

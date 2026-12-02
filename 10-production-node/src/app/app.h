@@ -14,15 +14,16 @@
 namespace app {
 
 // Settings app needs, made from services::Config by settingsFrom().
-// Fields not in Config v1 keep these defaults until Config v2 (stage 7).
+// The values here are only placeholders: every field except calibScanS comes from the config.
 struct AppSettings {
   uint16_t reportPeriodS = 10;
   uint16_t checkPeriodS = 60;
   uint16_t healthPeriodMin = 15;
-  uint8_t sensorLostS = 5;          // config v2
+  uint8_t sensorLostS = 5;
   uint16_t calibScanS = 120;        // not a config field
   int8_t txPowerDbm = 14;
-  drivers::SensorParams sensor = {8, 10, 20};  // config v2
+  uint8_t logLevel = 3;
+  drivers::SensorParams sensor = {8, 10, 20};
 };
 
 // The event loop. Own task: waits on the queue, one event at a time, and routes it to the modules:
@@ -82,7 +83,8 @@ private:
   // SensorCalib / SensorRaw: here. SelfTest / PostFail: health, answer with the mask.
   void onCmd(const Event &e);
   // Compare all settings, give each module its part: report period -> reporter,
-  // HealthSettings -> health (+ configSaved()), sensor params -> sensorSetup, tx power -> link.
+  // HealthSettings -> health (+ configSaved()), sensor params -> sensorSetup, tx power -> link,
+  // log level -> Log.
   void onConfigChanged(const Event &e);
 
   static AppSettings settingsFrom(const services::Config &cfg);

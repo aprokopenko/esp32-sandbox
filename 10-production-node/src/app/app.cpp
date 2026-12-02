@@ -37,6 +37,7 @@ App::App(drivers::PresenceSensor &sensor, services::ConfigStore &config, service
 
 bool App::begin() {
   _settings = settingsFrom(_config.get());
+  Log::setLevel(static_cast<core::LogLevel>(_settings.logLevel));
   _link.setTxPower(_settings.txPowerDbm);  // applied by the link task before the first TX
 
   if (!_reporter.begin(_settings.reportPeriodS, millis())) {
@@ -219,15 +220,23 @@ void App::onConfigChanged(const Event &e) {
     _link.setTxPower(next.txPowerDbm);  // the link task logs when it is applied
   }
 
+  if (next.logLevel != prev.logLevel) {
+    Log::setLevel(static_cast<core::LogLevel>(next.logLevel));
+    LOG_I(TAG, "log level %u -> %u", prev.logLevel, next.logLevel);
+  }
+
   LOG_D(TAG, "config changed (field %ld)", (long)e.val);
 }
 
 AppSettings App::settingsFrom(const services::Config &cfg) {
-  AppSettings s;  // fields not in the config keep the defaults
+  AppSettings s;  // calibScanS keeps its default
   s.reportPeriodS = cfg.reportPeriodS;
   s.checkPeriodS = cfg.checkPeriodS;
   s.healthPeriodMin = cfg.healthPeriodMin;
+  s.sensorLostS = cfg.sensorLostS;
   s.txPowerDbm = (int8_t)cfg.txPowerDbm;
+  s.logLevel = cfg.logLevel;
+  s.sensor = {cfg.sensorMaxGate, cfg.sensorDelayS, cfg.sensorRateDhz};
   return s;
 }
 

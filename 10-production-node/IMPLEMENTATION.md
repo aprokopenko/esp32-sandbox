@@ -304,7 +304,8 @@ Other namespaces, not touched by `config reset`:
 ```
  load():
    1. cfg = defaults()                       all fields from code
-   2. copy min(size, sizeof(cfg)) bytes      old fields in place, new fields keep defaults
+   2. copy min(size, sizeof(cfg)) bytes      old fields in place
+      fields with ver > stored → default     again: the copy may have covered them (padding)
    3. for v from stored to CFG_VERSION-1:    migrate(v): empty by default; a real function
                                              only when a field changes meaning or order
    4. validate()                             a field out of range → default + WARN
@@ -314,6 +315,8 @@ Other namespaces, not touched by `config reset`:
 - Rule: **fields are only added at the end** of the struct. Rename or reorder only together with a `migrate_N()`.
 - "Just increment the version" is not enough: when the firmware adds a field, the old blob is shorter than the new struct. Copying the whole old struct into the new one gives random values (slide 21).
 - New fields get their defaults from the code, never zero from flash.
+- The old blob can be longer than its fields: v1 `Config` is 8 bytes, but its fields end at byte 7, the last byte is padding. The v2 field `log_level` sits exactly in that byte. A copy of 8 bytes gives it the padding value (0 = log off), and `validate()` does not see it: 0 is in range. That is why step 2 sets the new fields by the `ver` column, not by the blob size.
+- `log_level` from the config replaces the dev command `log level` (removed in stage 7).
 - Test without code changes: dev command `config ver <n>` writes another `cfg_version`. Reboot → `cfg migrated 1 -> 2` in the log.
 
 ### Fields
@@ -500,7 +503,7 @@ Each stage ends with a check on the board.
 | 4 ✅ | `ConfigStore` v1: get/set/reset, limits, blob in NVS | `ERR` out of range; values survive a reboot; **5A:** power off during `config set` → the old value |
 | 5 ✅ | `Sx1276Radio` + `Link` + `proto/packet` + `bin/decode.py` | the hex in the log and the `decode.py` output agree; SEQ goes on after a reboot; `tx_power_dbm` applied; a burst in the SDR every 10 s (**not checked yet**) |
 | 6 ✅ | `SelfTest` + `BootInfo` + HEALTH + `check` timer + `SENSOR_LOST`; `App` split into `PresenceReporter` + `HealthMonitor` + `EventBus` | POST mask in the log and in HEALTH; **5B:** sensor disconnected → ALERT over the radio. Open: USB without a battery reads 4.1–4.3 V, so "no battery" is not detected (shows as 95–100 %), see `AdcBattery` |
-| 7 | Config v2 (sensor fields at the end) + migration | `config ver 1` → reboot → `cfg migrated 1 -> 2`, old values in place |
+| 7 ✅ | Config v2 (`log_level` + sensor fields at the end) + migration | `config ver 1` → reboot → `cfg migrated 1 -> 2`, old values in place |
 | 8 | `bin/make_ota.py` + `Ota` + `OtaAp` + verify/rollback | update through the page; a broken image on purpose → rollback in 60 s + ALERT `OTA_ROLLBACK` |
 | 9 | Documents: real hex in PROTOCOL.md, measured current in README.md | — |
 | — | Phase 2: light sleep, watchdog supervisor | later |

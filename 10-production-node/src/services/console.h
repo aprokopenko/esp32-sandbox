@@ -78,7 +78,6 @@ private:
   void cmdSelfTest(uint8_t argc, char* argv[]);    // Cmd SelfTest -> app answers with the mask
 #if BUILD_DEV
   void cmdPostFail(uint8_t argc, char* argv[]);     // post fail <bit 0..3> -> Cmd PostFail, app answers
-  void cmdLogLevel(uint8_t argc, char* argv[]);  // until `config set log_level` (config v2, stage 7)
   void cmdSensorRaw(uint8_t argc, char* argv[]); // sensor raw [on|off]
   void cmdConfigVer(uint8_t argc, char* argv[]);    // config ver <n>
   void cmdConfigStress(uint8_t argc, char* argv[]); // config stress [n]
