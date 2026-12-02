@@ -1,15 +1,15 @@
 #pragma once
 #include <stdint.h>
 #include <freertos/FreeRTOS.h>
-#include <freertos/queue.h>
 #include <freertos/task.h>
-#include <freertos/timers.h>
 #include "event.h"
 #include "drivers/presence/presence_sensor.h"
 #include "services/config_store.h"
 #include "services/sensor_setup.h"
 #include "services/link.h"
-#include "presence_stats.h"
+#include "event_bus.h"
+#include "presence_reporter.h"
+#include "health_monitor.h"
 
 namespace app {
 
@@ -17,41 +17,41 @@ namespace app {
 // Fields not in Config v1 keep these defaults until Config v2 (stage 7).
 struct AppSettings {
   uint16_t reportPeriodS = 10;
-  uint8_t sensorLostS = 5;          // stage 6: SENSOR_LOST; config v2
+  uint16_t checkPeriodS = 60;
+  uint16_t healthPeriodMin = 15;
+  uint8_t sensorLostS = 5;          // config v2
   uint16_t calibScanS = 120;        // not a config field
   int8_t txPowerDbm = 14;
   drivers::SensorParams sensor = {8, 10, 20};  // config v2
 };
 
-// Everything that changes at runtime. Only the app task reads and writes it.
-struct DeviceState {
-  PresenceStats stats;
-  uint32_t lastFrameMs = 0;         // sensor monitoring (stage 6)
-  bool reportActive = false;        // report timer runs
-  bool calibrating = false;         // no REPORT while the module does auto threshold
-  uint32_t txDone = 0;              // frames sent since start
-  uint32_t txFailed = 0;            // stage 6: faultMask radio bit
-};
-
-// The only owner of DeviceState. Own task: waits on the event queue, one event at a time.
+// The event loop. Own task: waits on the queue, one event at a time, and routes it to the modules:
+//   PresenceReporter  presence periods, report timer, REPORT
+//   HealthMonitor     POST / fault masks, sensor monitoring, check timer, HEALTH, ALERTs
+// App itself keeps: settings (ConfigChanged -> each module), commands, sensor params and calibration.
+// All modules run in this task: they own their state, no locks. They do not know each other:
+// every link between them is in process().
+//
 // Order in setup():
-//   1. nvs.begin(), config.load()
-//   2. radio.begin() (RADIO_INIT_TRIES), Link link(radio, nvs, src), link.setEvents(events), link.begin()
-//   3. App app(sensor, config, sensorSetup, link, events)  -- sets the sensor callbacks; before sensor.begin()
-//   4. sensor.begin()
-//   5. config.setEvents(events)
-//   6. app.begin()                -- settings from config (tx power -> link), timer + task; the task syncs the sensor params first
+//   1. nvs.begin(), bootInfo.begin(), config.load() -> rc
+//   2. bus.begin(EVENT_QUEUE_LEN)
+//   3. radio.begin() (RADIO_INIT_TRIES), battery.begin()
+//   4. Link link(radio, nvs, bootInfo.devId()), link.setEvents(bus.queue())   -- no begin() yet
+//   5. PresenceReporter reporter(link, bus); HealthMonitor health(..., bus)
+//   6. App app(sensor, config, sensorSetup, link, reporter, health, bus) -- sensor callbacks; before sensor.begin()
+//   7. sensor.begin()
+//   8. selfTest.setConfigResult(rc), selfTest.scan()   -- the radio is still free here
+//   9. link.begin()                -- from now on the link task owns the radio
+//  10. config.setEvents(bus.queue())
+//  11. app.begin()                -- settings from config, modules begin(), task.
+//                                     The task at start: sensor params sync, health.start().
 // app decides WHEN the sensor params are written; SensorSetup decides IF a write is needed.
-// app decides WHAT is sent; Link decides HOW (SEQ, CAD, repeats).
 class App {
 public:
   App(drivers::PresenceSensor &sensor, services::ConfigStore &config, services::SensorSetup &sensorSetup,
-      services::Link &link, QueueHandle_t events);
+      services::Link &link, PresenceReporter &reporter, HealthMonitor &health, EventBus &bus);
 
   bool begin();
-
-  // Drops since start: the queue was full (app too slow or stuck).
-  uint32_t dropped() const { return _dropped; }
 
 private:
   static constexpr uint32_t TASK_STACK = 4096;  // TODO: measure
@@ -64,38 +64,29 @@ private:
   services::ConfigStore &_config;
   services::SensorSetup &_sensorSetup;
   services::Link &_link;
-  QueueHandle_t _events;
+  PresenceReporter &_reporter;
+  HealthMonitor &_health;
+  EventBus &_bus;
   TaskHandle_t _task = nullptr;
-  TimerHandle_t _reportTimer = nullptr;
   AppSettings _settings;
-  DeviceState _state;
-  volatile uint32_t _dropped = 0;    // written by producers (other tasks)
-
-  // Producers: from the sensor task (callbacks) and the timer task. Never block.
-  void post(EventType_t type, uint32_t tMs, int32_t val);
-  static void reportTimerCb(TimerHandle_t timer);
 
   static void taskEntry(void *arg);
-  void task();                       // TWDT add; apply sensor params; loop: queue (QUEUE_WAIT_MS) -> process, feed TWDT
-  void process(const Event &e);
+  // TWDT add; sensor params sync; health.start(); loop: queue (QUEUE_WAIT_MS) -> process, feed TWDT,
+  // log new drops.
+  void task();
+  void process(const Event &e);      // the routing table: a switch, a few calls per event
 
-  void onSensorFrame(const Event &e);
+  // Running -> reporter.pause(); Done -> sensorSetup.calibrationDone(), reporter.resume();
+  // Failed -> ERROR line, reporter.resume().
   void onSensorCalib(const Event &e);
-  void onReportTimer(const Event &e);
+  // SensorCalib / SensorRaw: here. SelfTest / PostFail: health, answer with the mask.
   void onCmd(const Event &e);
-  // New settings from config. Report period → xTimerChangePeriod() (note: it also starts
-  // a stopped timer, so stop it again when !reportActive). Sensor params → _sensorSetup.apply().
-  // tx_power_dbm → _link.setTxPower().
+  // Compare all settings, give each module its part: report period -> reporter,
+  // HealthSettings -> health (+ configSaved()), sensor params -> sensorSetup, tx power -> link.
   void onConfigChanged(const Event &e);
-  void onTxDone(const Event &e);     // counter, DEBUG line
-  void onTxFailed(const Event &e);   // counter, WARN line with LinkTxRc; stage 6: faultMask radio bit
 
   static AppSettings settingsFrom(const services::Config &cfg);
-
-  void startReport(uint32_t nowMs);  // first presence: new period, timer on
-  void stopReport();                 // a full period without presence: timer off
-  // PresenceReport -> proto::ReportPayload -> _link.sendReport(). Log line stays (INFO).
-  void sendReport(const PresenceReport &r);
+  static HealthSettings healthFrom(const AppSettings &s);
 };
 
 }  // namespace app

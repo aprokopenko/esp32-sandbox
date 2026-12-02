@@ -6,7 +6,7 @@ constexpr uint8_t LED_PIN = 25;
 constexpr uint8_t UART1_RX_PIN = 36;
 constexpr uint8_t UART1_TX_PIN = 14;
 constexpr uint8_t SENS_ISR_PIN = 34;
-
+constexpr uint8_t VBAT_PIN = 35;             // battery through a 100k/100k divider (TTGO LoRa32 v2.1)
 
 constexpr uint8_t SCK_PIN = 5;
 constexpr uint8_t MISO_PIN = 19;

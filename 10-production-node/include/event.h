@@ -7,6 +7,7 @@ enum class EventType_t {
   SensorFrame,  // val = present << 16 | dist_cm
   SensorCalib,  // val = CalibState << 8 | progress
   ReportTimer,  // val = 0
+  CheckTimer,   // val = 0
   Cmd,          // val = CmdId << 16 | arg
   ConfigChanged,  // val = index in ConfigStore::FIELDS, or ConfigStore::CFG_ALL after reset
   TxDone,       // val = proto::MsgType << 16 | seq
@@ -17,6 +18,8 @@ enum class EventType_t {
 enum class CmdId : uint8_t {
   SensorCalib,  // arg: not used (scan time is an app setting)
   SensorRaw,    // arg: CMD_ARG_QUERY = show, 0 = off, 1 = on
+  SelfTest,     // arg: not used. selfTest.quickCheck() + HEALTH (+ ALERT POST_FAIL)
+  PostFail,     // dev, arg: bit 0..3. selfTest.forceFail(bit), then as SelfTest
 };
 
 constexpr uint16_t CMD_ARG_QUERY = 0xFFFF;

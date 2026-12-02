@@ -90,7 +90,9 @@ const Console::Command Console::COMMANDS[] = {
   {"config get", &Console::cmdConfigGet, "all settings with limits"},
   {"config set", &Console::cmdConfigSet, "config set <name> <value>"},
   {"config reset", &Console::cmdConfigReset, "defaults of this firmware"},
+  {"self-test", &Console::cmdSelfTest, "power + sensor again, HEALTH"},
 #if BUILD_DEV
+  {"post fail", &Console::cmdPostFail, "post fail <0..3>: bit fails until reboot (dev)"},
   {"log level", &Console::cmdLogLevel, "log level <0..5>: runtime log level (dev)"},
   {"sensor raw", &Console::cmdSensorRaw, "sensor raw [on|off]: log every frame (dev)"},
   {"config ver", &Console::cmdConfigVer, "config ver <n>: cfg_version in NVS (dev)"},
@@ -123,6 +125,10 @@ void Console::setEvents(QueueHandle_t events) {
 
 void Console::setConfig(ConfigStore &config) {
   _config = &config;
+}
+
+void Console::setBootInfo(const BootInfo &bootInfo) {
+  _bootInfo = &bootInfo;
 }
 
 bool Console::sendCmd(CmdId id, uint16_t arg) {
@@ -249,19 +255,30 @@ void Console::cmdHelp(uint8_t argc, char* argv[]) {
 
 void Console::cmdVersion(uint8_t argc, char* argv[]) {
   // esp_timer is 64 bit, so no wrap after 49 days as with millis()
-  uint32_t up = (uint32_t)(esp_timer_get_time() / 1000000ULL);
-  esp_reset_reason_t reason = esp_reset_reason();
+  uint32_t up = BootInfo::uptimeS();
 
   Log::out("fw      %s", FW_VERSION);
   Log::out("git     %s", GIT_HASH);
   Log::out("build   %s %s", BUILD_TIME, BUILD_ENV);
   Log::out("uptime  %lud %02lu:%02lu:%02lu", up / 86400, up / 3600 % 24, up / 60 % 60, up % 60);
-  Log::out("reset   %d", (int)reason);  // esp_reset_reason_t; name comes with BootInfo (stage 6)
+  if (_bootInfo) {
+    Log::out("reset   %s (%d)", BootInfo::reasonName(_bootInfo->resetReason()), (int)_bootInfo->resetReason());
+    Log::out("boot    %u", _bootInfo->bootCount());
+    Log::out("dev id  0x%04X", _bootInfo->devId());
+  }
   Log::out("log     level %u, dropped %lu", (unsigned)Log::level(), Log::dropped());
   if (_config) {
     Log::out("config  v%u (stored v%u)", CFG_VERSION, _config->storedVersion());
   }
-  // later: hw, serial, reboots (stage 6), proto version (stage 5)
+}
+
+void Console::cmdSelfTest(uint8_t argc, char* argv[]) {
+  if (argc > 0) {
+    Log::out("ERR usage: self-test");
+    return;
+  }
+
+  sendCmd(CmdId::SelfTest);
 }
 
 void Console::cmdLogDump(uint8_t argc, char* argv[]) {
@@ -396,6 +413,17 @@ void Console::cmdSensorRaw(uint8_t argc, char* argv[]) {
   }
 
   sendCmd(CmdId::SensorRaw, arg);
+}
+
+void Console::cmdPostFail(uint8_t argc, char* argv[]) {
+  ParseError err = ParseError::None;
+  int32_t bit = argc == 1 ? parseLong(argv[0], err) : -1;
+  if (argc != 1 || err != ParseError::None || bit < 0 || bit > 3) {
+    Log::out("ERR usage: post fail <0..3>");
+    return;
+  }
+
+  sendCmd(CmdId::PostFail, (uint16_t)bit);
 }
 
 void Console::cmdConfigVer(uint8_t argc, char* argv[]) {

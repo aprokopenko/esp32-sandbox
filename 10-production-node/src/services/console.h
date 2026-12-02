@@ -7,6 +7,7 @@
 #include "version.h"  // BUILD_DEV
 #include "event.h"
 #include "config_store.h"
+#include "boot_info.h"
 
 namespace services {
 
@@ -29,6 +30,10 @@ public:
   // config commands answer "ERR no config" until it is set. Call before begin().
   void setConfig(ConfigStore &config);
 
+  // `version` shows reset reason name, boot count and dev id when it is set. Call before begin().
+  // Read-only facts, like FW_VERSION: no state, so no Cmd event for it.
+  void setBootInfo(const BootInfo &bootInfo);
+
 private:
   static constexpr uint16_t LINE_LEN = 96;
   static constexpr uint32_t TASK_STACK = 4096;
@@ -48,6 +53,7 @@ private:
   Stream &_io;
   QueueHandle_t _events = nullptr;
   ConfigStore *_config = nullptr;  // a pointer: optional, set after the constructor
+  const BootInfo *_bootInfo = nullptr;
   TaskHandle_t _task = nullptr;
   char _line[LINE_LEN] = {};
   uint16_t _len = 0;
@@ -69,7 +75,9 @@ private:
   void cmdConfigGet(uint8_t argc, char* argv[]);   // one line per field: name value (min..max, default d)
   void cmdConfigSet(uint8_t argc, char* argv[]);   // config set <name> <value> → OK old -> new | ERR <reason>
   void cmdConfigReset(uint8_t argc, char* argv[]);
+  void cmdSelfTest(uint8_t argc, char* argv[]);    // Cmd SelfTest -> app answers with the mask
 #if BUILD_DEV
+  void cmdPostFail(uint8_t argc, char* argv[]);     // post fail <bit 0..3> -> Cmd PostFail, app answers
   void cmdLogLevel(uint8_t argc, char* argv[]);  // until `config set log_level` (config v2, stage 7)
   void cmdSensorRaw(uint8_t argc, char* argv[]); // sensor raw [on|off]
   void cmdConfigVer(uint8_t argc, char* argv[]);    // config ver <n>

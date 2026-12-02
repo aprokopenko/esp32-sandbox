@@ -22,7 +22,9 @@ The same style as [09-watchdog](../09-watchdog): three layers, `namespace driver
 ### Layers
 
 ```
- app/          App (task): the only owner of DeviceState
+ app/          App (task): event loop, routes events to the modules, settings, commands, calibration
+               PresenceReporter · HealthMonitor: modules, each owns its state and its timer
+               EventBus: the app event queue
                PresenceStats: pure logic, min/max, presence %, no hardware
    ↓
  services/     Console · ConfigStore · SensorSetup · SelfTest · Link · Ota · OtaAp · BootInfo
@@ -48,7 +50,7 @@ Drivers have one folder per device class. In a folder, the file named after the 
 |---|---|---|
 | `Ld2410s` | driver | UART1 at 115200, frame parser, sensor commands, own task. Gives frames `{t_ms, present, dist_cm}` and auto threshold progress through callbacks |
 | `Sx1276Radio` | driver | RadioLib init, `send(bytes)`, CAD, sleep, version register, DIO0 "TX done" callback |
-| `Battery` | driver | ADC on GPIO 35, voltage in mV, "no battery" detection |
+| `Battery` | driver | ADC on GPIO 35, voltage in mV and level in %, "no battery" detection |
 | `NvsStore` | driver | blob get/set per namespace |
 | `Log` | core | ring of log records, levels, tags, `log` task as the only writer to `Serial` |
 | `Console` | service | reads lines from UART0, command table, dev-only commands behind `#if` |
@@ -58,7 +60,10 @@ Drivers have one folder per device class. In a folder, the file named after the 
 | `Link` | service | builds frames from `proto/`, `SEQ`, CAD and back-off, ALERT repeats, TX timeout, own task |
 | `Ota` | service | takes a byte stream: header checks, write to the free slot, SHA-256, switch |
 | `OtaAp` | service | SoftAP + web server with the upload page, 5 min timeout, feeds `Ota` |
-| `BootInfo` | service | reset reason, boot counter, `ota_pending` and rollback detection |
+| `BootInfo` | service | reset reason, boot counter, device id, `ota_pending` and rollback detection |
+| `EventBus` | app | owns the event queue, `post()` from other tasks, drop counter. Services get the raw `queue()` |
+| `PresenceReporter` | app | `report` timer, `PresenceStats`, REPORT; pause / resume for calibration |
+| `HealthMonitor` | app | `check` timer, POST and fault masks, sensor monitoring, HEALTH, ALERTs about faults |
 | `PresenceStats` | app | min/max distance, presence time for one period (no motion / static in phase 1) |
 | `App` | app | event loop, timers, decisions, OTA verify |
 
@@ -106,16 +111,15 @@ The queue copies the struct, so a producer does not wait for the consumer and ne
 
 ### Device state
 
-`DeviceState` lives inside `App`. Only the `app` task writes it. Other tasks get copies through events or read-only snapshots (for example HEALTH payload fields).
+The device state is split between the app modules. Each module owns its part. All modules run in the `app` task, so only this task writes the state and no locks are needed. Other tasks get copies through events or read-only snapshots (for example HEALTH payload fields). The modules do not know each other: every link between them is in `App::process()`.
 
-| Field | Why |
-|---|---|
-| `stats` (`PresenceStats`) | the current report period |
-| `lastFrameMs` | sensor monitoring |
-| `sensorLost` | to send `SENSOR_LOST` / `SENSOR_OK` once, on change |
-| `postMask`, `faultMask` | HEALTH and ALERT |
-| `pendingVerify`, `gotFrame`, `gotTxDone` | OTA verify |
-| `lastHealthMs` | when HEALTH is due |
+| Owner | State | Why |
+|---|---|---|
+| `PresenceReporter` | `PresenceStats`, timer on, paused | the current report period; no REPORT during calibration |
+| `HealthMonitor` | `lastFrameMs`, `sensorLost` | sensor monitoring; `SENSOR_LOST` / `SENSOR_OK` once, on change |
+| `HealthMonitor` | `postMask`, `faultMask`, `lastHealthMs`, TX counters | HEALTH and ALERT |
+| `App` | `AppSettings` | the settings now, to see what changed |
+| later (stage 8) | `pendingVerify`, `gotFrame`, `gotTxDone` | OTA verify |
 
 ### Timers
 
@@ -148,14 +152,16 @@ When nobody is present, only `check` runs. This is what makes phase 2 possible: 
 
 ```
  1. Log.begin()                    ring + log task; from now on everything is logged
- 2. BootInfo.begin()               reset reason, boot_count++ (RTC + NVS), ota_pending → maybe OTA_ROLLBACK
+ 2. NvsStore.begin(), BootInfo.begin()   reset reason, boot_count++, dev_id (NVS, else from the MAC);
+                                   stage 8: ota_pending → maybe OTA_ROLLBACK
  3. ConfigStore.load()             read blob, migrate, validate (bad data → defaults + POST bit)
- 4. Drivers begin                  Ld2410s.begin() (version, minimal mode), Sx1276Radio.begin(), Battery.begin()
-    Sensor sync                    compare config with `sens/applied` → `sensor.apply(params)` if different
- 5. SelfTest.run()                 post_mask: power · nvs · sensor · radio
- 6. Queues, tasks app / link / console, watchdog
- 7. vTaskDelete(nullptr)
- ── app at start: HEALTH at once; ALERT if POST failed or after a rollback; start timers
+ 4. Watchdog, event queue
+ 5. Drivers begin                  Sx1276Radio.begin() (3 tries), Battery.begin(), Ld2410s.begin() (version, minimal mode)
+ 6. SelfTest.scan()                post_mask: power · nvs · sensor · radio. Before link.begin(): the radio is still free
+ 7. Tasks link / app / console
+ 8. vTaskDelete(nullptr)
+ ── app at start: sensor sync (`sens/applied` → `sensor.apply()` if different); HEALTH at once;
+    ALERT if a critical POST bit is set (stage 8: or after a rollback); check timer on
 ```
 
 ## Sensor driver
@@ -231,7 +237,7 @@ The check runs on the `report` timer (while somebody is present) and on the `che
 - A record is `{t_ms, lvl, tag[16], text[64]}`. The text is formatted at the call (`vsnprintf`), a longer text is cut. The ring has 64 records and lives in RAM.
 - `_head` and `_printed` count up forever, the slot is `pos % RING_SIZE`. A short critical section (`portMUX`) protects them and the slot copy.
 - Levels: `0 off`, `1 ERROR`, `2 WARN`, `3 INFO`, `4 DEBUG`, `5 TRACE`. One more internal level, `Out`, is for console answers (see below).
-- Tags: `app`, `sens`, `link`, `cfg`, `post`, `ota`, `boot`, `console`, `main`, `log`.
+- Tags: `app`, `report`, `health`, `sens`, `link`, `cfg`, `post`, `ota`, `boot`, `console`, `main`, `log`.
 - **No logging from an ISR.** `vwrite()` returns at once in an ISR. An ISR only gives an event to a queue.
 - The `log_printer` task is the only writer to `Serial`. `Serial.setTxBufferSize()` is called before `begin()`, so a write does not wait for the 128-byte hardware FIFO.
 
@@ -330,17 +336,22 @@ The limits live in one table next to the struct: `{name, offset, size, min, max,
 
 A table, not a chain of `if`s (slide 33). Adding a check is one line.
 
-| Bit | Block | Check | Critical | On fail |
-|---|---|---|---|---|
-| 0 | power | battery voltage in 3.3..4.3 V, or "no battery" (USB power) | no | flag only |
-| 1 | nvs | config blob read and valid | no | defaults, `faultMask` bit 2 |
-| 2 | sensor | enable config → ACK in 500 ms → end config | yes | ALERT `POST_FAIL`, monitoring goes on |
-| 3 | radio | SX1276 version register = `0x12` | yes | 3 tries of init, then the node runs without radio |
+| Bit | Block | Check | Critical | Quick | On fail |
+|---|---|---|---|---|---|
+| 0 | power | battery level ≥ 5 %, or "no battery" (USB power) | no | yes | flag only |
+| 1 | nvs | config load result `Ok` or `Migrated` | no | no | defaults, `faultMask` bit 2 |
+| 2 | sensor | enable config → ACK in 500 ms → end config | yes | yes | ALERT `POST_FAIL`, monitoring goes on |
+| 3 | radio | SX1276 version register = `0x12` | yes | no | 3 tries of init, then the node runs without radio |
 
+- `scan()` runs all rows once, in `setup()`. `quickCheck()` runs only the "quick" rows. The other rows keep their result from the boot:
+  - nvs: the config is loaded once;
+  - radio: after `link.begin()` the radio belongs to the link task. Its state at runtime is `faultMask` bit 1 (TX timeout or driver error).
 - A failed block never stops the start-up. It sets a bit and writes an ERROR line.
-- The mask goes into the log, into HEALTH and, if not zero, into ALERT `POST_FAIL`.
-- `self-test` runs the table again at any time.
-- Dev command `post fail <bit>` forces one block to fail at the next boot, to test the whole path.
+- The mask goes into the log and into HEALTH. A critical bit (sensor, radio) also sends ALERT `POST_FAIL`.
+- `self-test` is a `Cmd` event to `app`: `quickCheck()` → HEALTH (+ ALERT). The same code as at the start.
+- The battery driver gives mV and % from one reading (`read()`). POST checks %, HEALTH sends mV. A voltage that is too high (for example a broken divider) shows as 100 %, so POST does not see it. Look at `vbat_mv` in HEALTH.
+- The first start with an empty NVS sets the nvs bit once: `load()` cannot tell "no blob yet" from "bad blob".
+- Dev command `post fail <bit>` forces one block to fail until the next reboot (RAM only). It then runs as `self-test`, so the whole path is tested: mask → HEALTH → ALERT.
 
 ## Radio link
 
@@ -487,8 +498,8 @@ Each stage ends with a check on the board.
 | 2 | **Sensor bench test** ✅ (results in [Sensor driver](#bench-test-results-stage-2), guide in [docs/LD2410S.md](docs/LD2410S.md)) → `Ld2410s` driver (parser, commands, firmware version, `apply()` with read-back, `calibrate()`) + `sensor raw`, `sensor calib` | frames come; the sensor version is in the log; params written and read back; `sensor calib` runs to 100 % |
 | 3 | `App` + `PresenceStats` + `report` timer + TWDT | every 10 s the log shows a REPORT (no radio yet) with min/max distance and presence time |
 | 4 ✅ | `ConfigStore` v1: get/set/reset, limits, blob in NVS | `ERR` out of range; values survive a reboot; **5A:** power off during `config set` → the old value |
-| 5 | `Sx1276Radio` + `Link` + `proto/packet` + `bin/decode.py` | the hex in the log and the `decode.py` output agree; a burst in the SDR every 10 s |
-| 6 | `SelfTest` + `BootInfo` + HEALTH + `check` timer + `SENSOR_LOST` | POST mask in the log and in HEALTH; **5B:** sensor disconnected → ALERT over the radio |
+| 5 ✅ | `Sx1276Radio` + `Link` + `proto/packet` + `bin/decode.py` | the hex in the log and the `decode.py` output agree; SEQ goes on after a reboot; `tx_power_dbm` applied; a burst in the SDR every 10 s (**not checked yet**) |
+| 6 ✅ | `SelfTest` + `BootInfo` + HEALTH + `check` timer + `SENSOR_LOST`; `App` split into `PresenceReporter` + `HealthMonitor` + `EventBus` | POST mask in the log and in HEALTH; **5B:** sensor disconnected → ALERT over the radio. Open: USB without a battery reads 4.1–4.3 V, so "no battery" is not detected (shows as 95–100 %), see `AdcBattery` |
 | 7 | Config v2 (sensor fields at the end) + migration | `config ver 1` → reboot → `cfg migrated 1 -> 2`, old values in place |
 | 8 | `bin/make_ota.py` + `Ota` + `OtaAp` + verify/rollback | update through the page; a broken image on purpose → rollback in 60 s + ALERT `OTA_ROLLBACK` |
 | 9 | Documents: real hex in PROTOCOL.md, measured current in README.md | — |

@@ -36,6 +36,8 @@ struct Sx1276Pins {
 // Only one instance: the RadioLib ISR callback has no context argument, so it goes through _instance.
 class Sx1276Radio : public Radio {
 public:
+  static constexpr uint8_t CHIP_VERSION = 0x12;  // RegVersion of SX1276/77/78/79 (POST)
+
   Sx1276Radio(SPIClass &spi, const Sx1276Pins &pins, const LoraPhy &phy);
 
   // SPI.begin() with our pins (first call only), chip.begin() with _phy, sync word, CRC on,

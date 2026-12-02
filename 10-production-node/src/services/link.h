@@ -42,7 +42,7 @@ struct TxMsg {
 // Link link(radio, nvs, src) -> setEvents() -> begin().
 class Link {
 public:
-  // src: device id, from the caller (main now, BootInfo later). Link does not know where it comes from.
+  // src: device id, from the caller (bootInfo.devId()). Link does not know where it comes from.
   Link(drivers::Radio &radio, drivers::BlobStore &store, uint16_t src);
 
   // TxDone / TxFailed to app. No queue: nobody is told.
