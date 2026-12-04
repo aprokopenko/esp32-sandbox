@@ -11,3 +11,6 @@ TASK.md
 # vendor documents (Hi-Link forbids redistribution)
 docs/*.pdf
 include/version.h
+
+# LD2410S bench notes (local only, the bench sketch is not in git)
+docs/BENCH.md

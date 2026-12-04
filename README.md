@@ -16,6 +16,7 @@ Learning projects for embedded development: ESP32 (plus one nRF52840) with **Pla
 | [07-freertos-basics](07-freertos-basics) | TTGO LoRa32 | Splits the work into FreeRTOS tasks connected by queues: a single or double click sends its own LoRa packet. |
 | [08-wifi-captive-portal](08-wifi-captive-portal) | TTGO LoRa32 | Wi-Fi setup through a captive portal, SNTP time, and an HTTPS notification on a button press. Built in layers: app, services, drivers. |
 | [09-watchdog](09-watchdog) | ESP32 DevKit v1 | FreeRTOS tasks on two cores: an IR remote, decoded by the RMT peripheral, changes the LED blink interval through a queue. A key hangs the LED task on a mutex on purpose, and the task watchdog catches it through its own channel and reboots the board. |
+| [10-production-node](10-production-node) | TTGO LoRa32 | A "production-ready" presence node: an LD2410S radar, reports and health over LoRa with a documented protocol, version from git, ring log, config in NVS with limits and migrations, power-on self-test, and OTA over a Wi-Fi page with rollback. |
 
 ## Shared files
 
