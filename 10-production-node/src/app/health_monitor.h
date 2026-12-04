@@ -40,6 +40,8 @@ public:
 
   // POST mask of the last run (boot or `self-test`).
   uint16_t postMask() const { return _postMask; }
+  // Faults now (proto::FAULT_*).
+  uint16_t faultMask() const { return _faultMask; }
 
   void setSettings(const HealthSettings &s);
   // A saved config change: the config in flash is valid now, FAULT_CFG_DEFAULTS is cleared.

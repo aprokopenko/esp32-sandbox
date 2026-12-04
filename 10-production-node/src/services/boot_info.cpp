@@ -29,9 +29,10 @@ void BootInfo::begin() {
   // A second line: the first one is near Log::TEXT_LEN already.
   switch (ota) {
     case OtaBootState::Normal:
+    case OtaBootState::Confirmed:  // not at boot: only confirm() sets it
       break;
     case OtaBootState::Verifying:
-      LOG_W(TAG, "new image, not confirmed yet: rollback in %lu s", (unsigned long)(OTA_VERIFY_MS / 1000));
+      LOG_W(TAG, "new image: confirm or rollback in %lu s", (unsigned long)(OTA_VERIFY_MS / 1000));
       break;
     case OtaBootState::RolledBack:
       LOG_E(TAG, "update rolled back: image %08lx failed", (unsigned long)_ota.failedGit());

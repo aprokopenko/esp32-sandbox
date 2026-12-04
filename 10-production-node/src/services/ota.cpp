@@ -272,6 +272,7 @@ const char *Ota::bootStateName(OtaBootState state) {
   switch (state) {
     case OtaBootState::Normal: return "normal";
     case OtaBootState::Verifying: return "verifying";
+    case OtaBootState::Confirmed: return "confirmed";
     case OtaBootState::RolledBack: return "rolled back";
   }
   return "?";
@@ -279,7 +280,7 @@ const char *Ota::bootStateName(OtaBootState state) {
 
 bool Ota::confirm() {
   if (_bootState != OtaBootState::Verifying) {
-    return true;  // a USB image: nothing to confirm
+    return true;  // a USB image or confirmed already: nothing to do
   }
 
   esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
@@ -293,6 +294,7 @@ bool Ota::confirm() {
     LOG_W(TAG, "ota_pending not cleared");
   }
 
+  _bootState = OtaBootState::Confirmed;
   LOG_I(TAG, "new image confirmed");
   return true;
 }

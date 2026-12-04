@@ -7,7 +7,8 @@
 namespace services {
 
 // Facts about this boot and this device: reset reason, boot counter, device id, firmware hash,
-// update state. Read once in begin(), then read-only: safe to read from any task.
+// update state. Read once in begin(), then read-only (except the update state, owned by Ota):
+// safe to read from any task.
 // One place for the boot output: the boot log line and `version`.
 // Its NVS keys are not touched by `config reset`.
 class BootInfo {
@@ -26,7 +27,7 @@ public:
   esp_reset_reason_t resetReason() const { return _resetReason; }
   uint16_t bootCount() const { return _bootCount; }
   uint16_t devId() const { return _devId; }
-  // The update state at boot (Ota::bootState()), for `version`.
+  // The update state now (Ota::bootState()), for `version`: Verifying becomes Confirmed after confirm().
   OtaBootState otaState() const { return _ota.bootState(); }
   uint32_t otaFailedGit() const { return _ota.failedGit(); }
 

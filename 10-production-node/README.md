@@ -112,7 +112,7 @@ The console is on the USB serial port, 115200 baud. Send `help` for the list.
 | Command | What it does | In prod |
 |---|---|---|
 | `help` | list of the commands | yes |
-| `version` | firmware version and git hash, build time, hardware, protocol version, serial, uptime, reboots and last reset reason, config version | yes |
+| `version` | firmware version and git hash, build time, hardware, protocol version, serial, uptime, reboots and last reset reason, OTA state, config version | yes |
 | `log dump [n]` | last `n` log records from the ring (`0..64`, no `n` or `0` = all). Console answers are not in the dump | yes |
 | `log level [n]` | without `n`: the current log level; `n` = `1..5`: set the runtime log level. Until `config set log_level` (stage 4) | dev only |
 | `config get` | all settings with their limits | yes |
@@ -172,11 +172,11 @@ Details about the sensor: [docs/LD2410S.md](docs/LD2410S.md).
 2. In the console: `ota ap` (or `ota ap 10.0.0.1` for another address).
 3. Connect the laptop or phone to the Wi-Fi network `PRS-<serial>-OTA`. It has no password.
 4. Open `http://192.168.4.1` (or the address from step 2), choose `firmware.ota`, upload.
-5. The node checks the package header (board, size), writes the image to the free slot, checks the SHA-256 and reboots.
-6. The new image must pass the self-test, get a sensor frame and send one radio frame in 60 s. If it does not, the node goes back to the old image and writes an ERROR with the failed git hash to the log.
-7. Check the result with `version`.
+5. The node checks the package header (board, size), writes the image to the free slot, checks the SHA-256 and reboots. A wrong file gets an error on the page with the reason; the access point stays on for a new try.
+6. The new image must run 60 s without problems: pass the self-test, get a sensor frame, send a radio frame, and have no sensor or radio fault at the end. Only then it is confirmed. If not (or if it crashes, or the power goes off in these 60 s), the node goes back to the old image and writes an ERROR with the failed git hash to the log.
+7. Check the result with `version`: the `ota` line shows `verifying`, then `confirmed`, or `rolled back (failed <git>)` in the old image.
 
-The access point turns off after 5 min without an upload.
+The access point turns off after 5 min without an upload. While a new image is in its 60 s check, `ota ap` is refused: the old image in the other slot is the way back.
 
 ## Check the radio without a receiver
 
@@ -199,7 +199,7 @@ Three layers, dependencies only go down (see [ARCH_GUIDE.md](../ARCH_GUIDE.md)).
 | Path | What it does |
 |---|---|
 | [src/main.cpp](src/main.cpp) | start-up order, creates the objects and tasks, then deletes its own task |
-| `src/app/` | `App` task, the only owner of the device state; `PresenceStats` |
+| `src/app/` | `App` task, the only owner of the device state, and its modules: presence reports, health, OTA verify; `PresenceStats` |
 | `src/services/` | console, config, self-test, radio link, OTA, boot info |
 | `src/drivers/` | one folder per device class, interface + implementations: `presence/` (LD2410S), `radio/` (SX1276), `storage/` (NVS); battery ADC |
 | `src/core/` | log, used by every layer |

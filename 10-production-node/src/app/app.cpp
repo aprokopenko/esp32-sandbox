@@ -91,9 +91,7 @@ void App::process(const Event &e) {
     case EventType_t::SensorFrame:
       _health.onSensorAlive(e.t_ms);
       _reporter.onFrame(e.t_ms, (e.val >> 16) & 0x1, e.val & 0xFFFF);
-      if (_verifier.onSensorFrame()) {
-        _health.otaConfirmed();
-      }
+      _verifier.onSensorFrame();
       break;
 
     case EventType_t::SensorCalib:
@@ -121,9 +119,7 @@ void App::process(const Event &e) {
     case EventType_t::TxDone:
       _health.onTxDone();
       LOG_T(TAG, "tx done: type %u seq %u", (unsigned)((e.val >> 16) & 0xFF), (unsigned)(e.val & 0xFFFF));
-      if (_verifier.onTxDone()) {
-        _health.otaConfirmed();
-      }
+      _verifier.onTxDone();
       break;
 
     case EventType_t::TxFailed:
@@ -139,7 +135,9 @@ void App::process(const Event &e) {
       break;
 
     case EventType_t::OtaVerifyTimer:
-      _verifier.onTimer();
+      if (_verifier.onTimer(_health.faultMask())) {
+        _health.otaConfirmed();
+      }
       break;
 
     default:

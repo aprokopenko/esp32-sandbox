@@ -27,7 +27,8 @@ enum class OtaRc : uint8_t {
 // What this boot is, for the update. From checkBoot().
 enum class OtaBootState : uint8_t {
   Normal,      // no update in progress
-  Verifying,   // a new image, PENDING_VERIFY: confirm() in time, or rollback()
+  Verifying,   // a new image, PENDING_VERIFY: confirm() or rollback() at the end of the verify window
+  Confirmed,   // was Verifying, confirm() done in this boot
   RolledBack,  // the old image after a failed update: failedGit() has the hash
 };
 
@@ -63,10 +64,7 @@ public:
   void abort();
 
   bool active() const { return _active; }
-  // Image bytes written so far / expected (0 until the header is in). For progress logs.
-  uint32_t written() const { return _written; }
-  uint32_t imageSize() const { return _hdrLen == proto::OTA_HEADER_SIZE ? _hdr.size : 0; }
-  // Valid after the header is in (for the log on OtaDone: version and git of the new image).
+  // Valid after the header is in (the transport sends its git in OtaDone).
   const proto::OtaHeader &header() const { return _hdr; }
 
   static const char *rcName(OtaRc rc);
@@ -81,7 +79,8 @@ public:
   //   no record                                            -> Normal
   // Logs only store errors.
   OtaBootState checkBoot();
-  // The state at boot: confirm() does not change it (app knows it confirmed).
+  // Set by checkBoot(); confirm() changes Verifying -> Confirmed. Written by one task at a time
+  // (setup, then app), one byte: safe to read from any task.
   OtaBootState bootState() const { return _bootState; }
   uint32_t failedGit() const { return _failedGit; }
   static const char *bootStateName(OtaBootState state);
@@ -89,7 +88,7 @@ public:
   // From app when the new image works: esp_ota_mark_app_valid_cancel_rollback(), clear ota_pending.
   // Not Verifying: does nothing, true.
   bool confirm();
-  // From app on the verify deadline. Does not return: marks this image invalid and reboots.
+  // From app at the end of the verify window. Does not return: marks this image invalid and reboots.
   [[noreturn]] void rollback();
 
 private:
@@ -112,8 +111,8 @@ private:
   uint32_t _written = 0;
   uint32_t _nextLog = 0;
 
-  // boot state: written in checkBoot() (setup), then read-only
-  OtaBootState _bootState = OtaBootState::Normal;
+  // boot state: checkBoot() (setup), then only confirm() (app)
+  volatile OtaBootState _bootState = OtaBootState::Normal;
   uint32_t _failedGit = 0;
 
   // Header bytes from data into _hdrBuf. Returns how many bytes of data it took.

@@ -23,7 +23,7 @@ enum class OtaApStartRc : uint8_t {
 // POST /update  multipart/form-data, one file field: streamed into Ota chunk by chunk, never whole in RAM
 // Own task while the AP is on: handleClient() + a short delay. Not in the TWDT: esp_ota_begin()
 // and flash writes block for a long time.
-// Ends the AP after IDLE_TIMEOUT_MS without a request, after an upload error, or before the reboot.
+// Ends the AP after IDLE_TIMEOUT_MS without a request, or after a good upload (before the reboot).
 // Success goes to app as OtaDone (val = new git): app reboots.
 // A failed upload is only logged here (ERROR + the reason) and answered on the page: no event,
 // no ALERT. Whoever started `ota ap` is at the serial console. The AP stays on for a new try.
@@ -34,7 +34,7 @@ public:
   // OtaDone to app. Call before start().
   void setEvents(QueueHandle_t events);
 
-  // From app (Cmd). Starts Wi-Fi in this call (a few 100 ms), then the task.
+  // From app (OtaApStart). Starts Wi-Fi in this call (a few 100 ms), then the task.
   OtaApStartRc start(IPAddress ip);
   // From app. The task stops the server and Wi-Fi and ends itself.
   void stop();
@@ -66,7 +66,7 @@ private:
 
   static void taskEntry(void *arg);
   void task();
-  // server.stop(), softAPdisconnect, Wi-Fi off. In the task only.
+  // A half upload aborted, the server and Wi-Fi off. In the task only.
   void shutdown();
 
   void initServer();
@@ -75,7 +75,7 @@ private:
   void handlePage();
   // Called by WebServer for every part of the file: START, WRITE (<= HTTP_UPLOAD_BUFLEN bytes), END / ABORTED.
   void handleUploadChunk();
-  // Called once after the whole request (also when the upload failed): the answer + OtaDone or the error log.
+  // Called once after the whole request (also when the upload failed): the answer, OtaDone on success.
   // Not called after ABORTED: handleUploadChunk() logs that case itself.
   void handleUploadDone();
 

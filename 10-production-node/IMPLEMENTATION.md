@@ -23,7 +23,7 @@ The same style as [09-watchdog](../09-watchdog): three layers, `namespace driver
 
 ```
  app/          App (task): event loop, routes events to the modules, settings, commands, calibration
-               PresenceReporter · HealthMonitor: modules, each owns its state and its timer
+               PresenceReporter · HealthMonitor · OtaVerifier: modules, each owns its state and its timer
                EventBus: the app event queue
                PresenceStats: pure logic, min/max, presence %, no hardware
    ↓
@@ -129,7 +129,7 @@ The device state is split between the app modules. Each module owns its part. Al
 |---|---|---|
 | `report` (`report_period_s`) | only while somebody is present, and one more period after | `stats.finish()`; sends REPORT if `seenInPeriod`; stops when a full period had no presence and nobody is `presentNow`; a frame older than `sensor_lost_s` → `SENSOR_LOST` |
 | `check` (`check_period_s`) | always | sensor alive (a fresh frame within 2 s)? HEALTH when `health_period_min` is due |
-| `ota_verify` (60 s, auto reload) | only when the image is `PENDING_VERIFY`, until confirmed | deadline for `mark_valid`, else roll back. Auto reload: an event dropped on a full queue comes again |
+| `ota_verify` (60 s, auto reload) | only when the image is `PENDING_VERIFY`, until confirmed | the end of the minimal run time: confirm or roll back. Auto reload: an event dropped on a full queue comes again |
 
 When nobody is present, only `check` runs. This is what makes phase 2 possible: the board can sleep until the nearest active timer.
 
@@ -141,8 +141,8 @@ When nobody is present, only `check` runs. This is what makes phase 2 possible: 
 | `PresencePin` | log (phase 2: sleep decisions) |
 | `report` timer | see [Timers](#timers) |
 | `check` timer | see [Timers](#timers) |
-| `ota_verify` timer | not confirmed yet → `ota.rollback()` (reboot into the old image) |
-| `SensorFrame` / `TxDone` (while verifying) | `OtaVerifier` notes it; all three in (POST critical OK, frame, TxDone) → `ota.confirm()`, clear `FAULT_OTA_PENDING` |
+| `SensorFrame` / `TxDone` (while verifying) | `OtaVerifier` notes it |
+| `ota_verify` timer | all three seen (POST critical OK, frame, TxDone) and no `FAULT_SENSOR_LOST` / `FAULT_RADIO` now → `ota.confirm()`, clear `FAULT_OTA_PENDING`; else `ota.rollback()` (reboot into the old image) |
 | `TxDone` / `TxFailed` | counters, `faultMask` radio bit, `gotTxDone` |
 | `SensorCalib` | counts as "sensor alive"; `Done` → `sensor.apply(params)` → save `applied` with `calibrated`; `Failed` → log |
 | `ConfigChanged` | apply: periods → timers, `tx_power_dbm` → link, sensor params → `sensor.apply()`, `log_level` → log |
@@ -412,8 +412,10 @@ A UART transport can be added later with no change in `Ota`.
 ### Confirm or roll back
 
 - `bool verifyRollbackLater() { return true; }` stops the Arduino core from marking the image valid at start.
-- The new image calls `esp_ota_mark_app_valid_cancel_rollback()` only when: POST critical blocks are OK, a sensor frame came, a `TxDone` came.
-- The `ota_verify` timer (60 s) rolls back if this does not happen. ESP-IDF has no such timer: the bootloader only rolls back when a pending image reboots.
+- 60 s (`OTA_VERIFY_MS`) is the minimal run time of a new image, not a deadline: the decision is made only at the end of it, by the `ota_verify` timer. ESP-IDF has no such timer: the bootloader only rolls back when a pending image reboots.
+- At the end: POST critical blocks OK, a sensor frame came, a `TxDone` came, and no sensor / radio fault now → `esp_ota_mark_app_valid_cancel_rollback()`. Else → `esp_ota_mark_app_invalid_rollback_and_reboot()`.
+- A crash or a hang in the window reboots the pending image, and the bootloader rolls back.
+- A power loss in the window rolls back a good image too. This is the price of the minimal run time; an update is done at the console, so it is accepted.
 - A hang without a reboot never rolls back. The task watchdog turns a hang into a reboot, and the reboot into a rollback.
 - `Verifying` comes from the slot state (`PENDING_VERIFY`) alone.
 - After a rollback, the old image sees `ota_pending` and an invalid slot (`esp_ota_get_last_invalid_partition()`) → ERROR in the log with the git from the record, clear `ota_pending`. No ALERT: an update is done at the serial console. `ota_pending` without an invalid slot (a lost clear, a USB flash) → clear.
@@ -513,7 +515,7 @@ Each stage ends with a check on the board.
 | 5 ✅ | `Sx1276Radio` + `Link` + `proto/packet` + `bin/decode.py` | the hex in the log and the `decode.py` output agree; SEQ goes on after a reboot; `tx_power_dbm` applied; a burst in the SDR every 10 s (**not checked yet**) |
 | 6 ✅ | `SelfTest` + `BootInfo` + HEALTH + `check` timer + `SENSOR_LOST`; `App` split into `PresenceReporter` + `HealthMonitor` + `EventBus` | POST mask in the log and in HEALTH; **5B:** sensor disconnected → ALERT over the radio. Open: USB without a battery reads 4.1–4.3 V, so "no battery" is not detected (shows as 95–100 %), see `AdcBattery` |
 | 7 ✅ | Config v2 (`log_level` + sensor fields at the end) + migration | `config ver 1` → reboot → `cfg migrated 1 -> 2`, old values in place |
-| 8 | `bin/make_ota.py` + `Ota` + `OtaAp` + verify/rollback | update through the page; a broken image on purpose → rollback in 60 s + ERROR in the log after the reboot |
+| 8 ✅ | `bin/make_ota.py` + `Ota` + `OtaAp` + `OtaVerifier` (verify/rollback) | update through the page, confirmed after 60 s of run time; a broken image on purpose (sensor unplugged) → rollback after 60 s + ERROR in the log after the reboot. Found on the board: `verifyRollbackLater()` needs `extern "C"`, else the weak core hook stays and marks every image valid at start |
 | 9 | Documents: real hex in PROTOCOL.md, measured current in README.md | — |
 | — | Phase 2: light sleep, watchdog supervisor | later |
 

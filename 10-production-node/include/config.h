@@ -33,4 +33,4 @@ constexpr uint8_t EVENT_QUEUE_LEN = 16;          // sensor frames come at 2 Hz
 // OTA
 constexpr const char *OTA_HW_ID = "TTGO-LORA32-V21";
 constexpr const char *OTA_AP_DEFAULT_IP = "192.168.4.1";
-constexpr uint32_t OTA_VERIFY_MS = 60000;        // a new image must confirm itself in this time, else rollback
+constexpr uint32_t OTA_VERIFY_MS = 60000;        // a new image must run this long without problems, else rollback
