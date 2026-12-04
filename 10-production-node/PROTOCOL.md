@@ -99,7 +99,7 @@ The sensor reports only "something is there" and the distance to the nearest tar
 | `0x01` | `SENSOR_LOST` | seconds since the last sensor frame |
 | `0x02` | `SENSOR_OK` | seconds the sensor was lost |
 | `0x03` | `POST_FAIL` | `post_mask` |
-| `0x04` | `OTA_ROLLBACK` | `fw_git` of the image that failed and was rolled back |
+| `0x04` | — | reserved (was `OTA_ROLLBACK`: an update is done at the serial console, the rollback is in the log there; the receiver sees the old `fw_git` in HEALTH) |
 | `0x05` | — | reserved (was `RADIO_BUDGET`: a runtime air time budget may come back later) |
 
 ### Bit masks

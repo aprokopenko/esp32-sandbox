@@ -65,6 +65,7 @@ private:
   void reset();
   void dispatch(char *line);
   // false: no queue or the queue is full (answers ERR itself). Otherwise app gives the answer.
+  bool sendEvent(EventType_t type, int32_t val);
   bool sendCmd(CmdId id, uint16_t arg = 0);
 
   // Handlers. Usage text: the help column in COMMANDS[].
@@ -76,6 +77,7 @@ private:
   void cmdConfigSet(uint8_t argc, char* argv[]);
   void cmdConfigReset(uint8_t argc, char* argv[]);
   void cmdSelfTest(uint8_t argc, char* argv[]);
+  void cmdOtaAp(uint8_t argc, char* argv[]);  // dev and prod: the field update path
 #if BUILD_DEV
   void cmdPostFail(uint8_t argc, char* argv[]);
   void cmdSensorRaw(uint8_t argc, char* argv[]);

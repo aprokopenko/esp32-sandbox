@@ -36,9 +36,8 @@ enum class AlertCode : uint8_t {
   SensorLost = 0x01,   // arg: s since the last sensor frame
   SensorOk = 0x02,     // arg: s the sensor was lost
   PostFail = 0x03,     // arg: post_mask
-  OtaRollback = 0x04,  // arg: fw_git of the image that was rolled back
 };
-constexpr uint8_t ALERT_CODE_MAX = 0x04;  // size of per-code tables: ALERT_CODE_MAX + 1
+constexpr uint8_t ALERT_CODE_MAX = 0x03;  // size of per-code tables: ALERT_CODE_MAX + 1
 
 // REPORT flags
 constexpr uint8_t REPORT_FLAG_SAMPLED = 1 << 2;  // values sampled between sleeps

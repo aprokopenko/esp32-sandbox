@@ -9,6 +9,7 @@
 #include "drivers/storage/nvs_store.h"
 #include "drivers/radio/sx1276_radio.h"
 #include "drivers/power/adc_battery.h"
+#include "services/ota.h"
 #include "services/boot_info.h"
 #include "services/config_store.h"
 #include "services/sensor_setup.h"
@@ -16,6 +17,11 @@
 #include "services/link.h"
 #include "services/console.h"
 #include "app/app.h"
+
+// Arduino core hook (weak in esp32-hal-misc.c). Without it initArduino() marks a PENDING_VERIFY
+// image valid at once, and rollback never happens. OtaVerifier confirms the image instead.
+// extern "C": the weak one is a C symbol; a C++ name would not replace it (and gets dropped unused).
+extern "C" bool verifyRollbackLater() { return true; }
 
 static constexpr const char* TAG = "main";
 
@@ -33,7 +39,8 @@ void setup() {
   if (!nvs.begin()) {
     LOG_E(TAG, "nvs not ready, config from defaults");  // config.load() -> StoreError -> POST nvs bit
   }
-  static services::BootInfo bootInfo(nvs);
+  static services::Ota ota(nvs);
+  static services::BootInfo bootInfo(nvs, ota);  // ota.checkBoot() inside
   bootInfo.begin();
 
   // Config before any task reads it.
@@ -78,8 +85,11 @@ void setup() {
 
   static app::PresenceReporter reporter(link, bus);
   static app::HealthMonitor health(battery, selfTest, bootInfo, link, bus);
+  static app::OtaVerifier verifier(ota, bus);
+  static services::OtaAp otaAp(ota, bootInfo.devId());
+  otaAp.setEvents(bus.queue());
   // Sensor callbacks -> bus; before sensor.begin()
-  static app::App app(sensor, config, sensorSetup, link, reporter, health, bus);
+  static app::App app(sensor, config, sensorSetup, link, otaAp, reporter, health, verifier, bus);
   if (!sensor.begin()) {
     LOG_E(TAG, "sensor begin failed");  // the POST sensor row tells the same with a ping
   }

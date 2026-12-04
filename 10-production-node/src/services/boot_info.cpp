@@ -1,6 +1,7 @@
 #include "boot_info.h"
 #include <esp_mac.h>
 #include <esp_timer.h>
+#include "config.h"  // OTA_VERIFY_MS
 #include "core/log.h"
 #include "version.h"
 
@@ -10,18 +11,31 @@ namespace {
   constexpr const char *TAG = "boot";
 }  // namespace
 
-BootInfo::BootInfo(drivers::BlobStore &store) : _store(store) {}
+BootInfo::BootInfo(drivers::BlobStore &store, Ota &ota) : _store(store), _ota(ota) {}
 
 void BootInfo::begin() {
   _resetReason = esp_reset_reason();
   countBoot();
   loadDevId();
+  OtaBootState ota = _ota.checkBoot();
 
   if (isCrash(_resetReason)) {
     LOG_W(TAG, "reset %s (%d), boot %u, dev 0x%04X", reasonName(_resetReason), (int)_resetReason,
           _bootCount, _devId);
   } else {
     LOG_I(TAG, "reset %s, boot %u, dev 0x%04X", reasonName(_resetReason), _bootCount, _devId);
+  }
+
+  // A second line: the first one is near Log::TEXT_LEN already.
+  switch (ota) {
+    case OtaBootState::Normal:
+      break;
+    case OtaBootState::Verifying:
+      LOG_W(TAG, "new image, not confirmed yet: rollback in %lu s", (unsigned long)(OTA_VERIFY_MS / 1000));
+      break;
+    case OtaBootState::RolledBack:
+      LOG_E(TAG, "update rolled back: image %08lx failed", (unsigned long)_ota.failedGit());
+      break;
   }
 }
 

@@ -28,6 +28,9 @@ void HealthMonitor::start(uint32_t nowMs) {
   if (_selfTest.configDefaults()) {
     _faultMask |= proto::FAULT_CFG_DEFAULTS;
   }
+  if (_bootInfo.otaState() == services::OtaBootState::Verifying) {
+    _faultMask |= proto::FAULT_OTA_PENDING;
+  }
   reportPost(_selfTest.mask(), nowMs);
 
   if (xTimerStart(_timer, 0) != pdPASS) {
@@ -44,6 +47,10 @@ void HealthMonitor::setSettings(const HealthSettings &s) {
     LOG_I(TAG, "check period %u -> %u s", _settings.checkPeriodS, s.checkPeriodS);
   }
   _settings = s;  // health period and sensorLostS: the next check uses them
+}
+
+void HealthMonitor::otaConfirmed() {
+  _faultMask &= ~proto::FAULT_OTA_PENDING;
 }
 
 void HealthMonitor::configSaved() {

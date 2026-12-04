@@ -21,7 +21,6 @@ ALERT_CODES = {
     0x01: ("SENSOR_LOST", "s since the last sensor frame"),
     0x02: ("SENSOR_OK", "s the sensor was lost"),
     0x03: ("POST_FAIL", "post_mask"),
-    0x04: ("OTA_ROLLBACK", "fw_git of the rolled back image"),
 }
 POST_BITS = ["power", "nvs", "sensor", "radio"]
 FAULT_BITS = ["sensor lost", "radio TX error", "config defaults", "OTA not confirmed"]

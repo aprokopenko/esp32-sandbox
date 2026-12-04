@@ -32,7 +32,14 @@ public:
 
   // At the app task start: HEALTH with the POST result, timer on.
   // The sensor gets a full sensorLostS from now, not from 0.
+  // Update state from BootInfo: Verifying -> FAULT_OTA_PENDING in this HEALTH.
   void start(uint32_t nowMs);
+
+  // The new image is confirmed: FAULT_OTA_PENDING is cleared (seen in the next HEALTH).
+  void otaConfirmed();
+
+  // POST mask of the last run (boot or `self-test`).
+  uint16_t postMask() const { return _postMask; }
 
   void setSettings(const HealthSettings &s);
   // A saved config change: the config in flash is valid now, FAULT_CFG_DEFAULTS is cleared.

@@ -29,3 +29,8 @@ constexpr uint8_t RADIO_INIT_TRIES = 3;      // then the node runs without radio
 // System
 constexpr uint32_t WATCHDOG_TIMEOUT_MS = 5000;  // > the longest blocking call in a watched task (sensor apply ~2.5 s)
 constexpr uint8_t EVENT_QUEUE_LEN = 16;          // sensor frames come at 2 Hz
+
+// OTA
+constexpr const char *OTA_HW_ID = "TTGO-LORA32-V21";
+constexpr const char *OTA_AP_DEFAULT_IP = "192.168.4.1";
+constexpr uint32_t OTA_VERIFY_MS = 60000;        // a new image must confirm itself in this time, else rollback

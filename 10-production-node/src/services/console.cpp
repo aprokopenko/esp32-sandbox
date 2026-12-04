@@ -2,6 +2,8 @@
 #include <Arduino.h>
 #include <esp_system.h>
 #include <esp_timer.h>
+#include <IPAddress.h>
+#include "config.h"  // OTA_AP_DEFAULT_IP
 #include "core/log.h"
 #include "version.h"
 
@@ -91,6 +93,7 @@ const Console::Command Console::COMMANDS[] = {
   {"config set", &Console::cmdConfigSet, "config set <name> <value>"},
   {"config reset", &Console::cmdConfigReset, "defaults of this firmware"},
   {"self-test", &Console::cmdSelfTest, "power + sensor again, HEALTH"},
+  {"ota ap", &Console::cmdOtaAp, "ota ap [ip]: Wi-Fi AP + upload page, 5 min"},
 #if BUILD_DEV
   {"post fail", &Console::cmdPostFail, "post fail <0..3>: bit fails until reboot (dev)"},
   {"sensor raw", &Console::cmdSensorRaw, "sensor raw [on|off]: log every frame (dev)"},
@@ -131,12 +134,16 @@ void Console::setBootInfo(const BootInfo &bootInfo) {
 }
 
 bool Console::sendCmd(CmdId id, uint16_t arg) {
+  return sendEvent(EventType_t::Cmd, ((int32_t)id << 16) | arg);
+}
+
+bool Console::sendEvent(EventType_t type, int32_t val) {
   if (!_events) {
     Log::out("ERR app not initialized");
     return false;
   }
 
-  Event e = {EventType_t::Cmd, millis(), ((int32_t)id << 16) | arg};
+  Event e = {type, millis(), val};
   if (xQueueSend(_events, &e, 0) != pdTRUE) {
     Log::out("ERR app busy, try again");
     return false;
@@ -264,6 +271,11 @@ void Console::cmdVersion(uint8_t argc, char* argv[]) {
     Log::out("reset   %s (%d)", BootInfo::reasonName(_bootInfo->resetReason()), (int)_bootInfo->resetReason());
     Log::out("boot    %u", _bootInfo->bootCount());
     Log::out("dev id  0x%04X", _bootInfo->devId());
+    if (_bootInfo->otaState() == OtaBootState::RolledBack) {
+      Log::out("ota     rolled back (failed %08lx)", (unsigned long)_bootInfo->otaFailedGit());
+    } else {
+      Log::out("ota     %s", Ota::bootStateName(_bootInfo->otaState()));
+    }
   }
   Log::out("log     level %u, dropped %lu", (unsigned)Log::level(), Log::dropped());
   if (_config) {
@@ -278,6 +290,28 @@ void Console::cmdSelfTest(uint8_t argc, char* argv[]) {
   }
 
   sendCmd(CmdId::SelfTest);
+}
+
+void Console::cmdOtaAp(uint8_t argc, char* argv[]) {
+  if (argc > 1) {
+    Log::out("ERR usage: ota ap [ip]");
+    return;
+  }
+
+  IPAddress ip;
+  if (!ip.fromString(argc == 1 ? argv[0] : OTA_AP_DEFAULT_IP)) {
+    Log::out("ERR ip: %s is not an IPv4 address", argv[0]);
+    return;
+  }
+
+  // The rest (broadcast, multicast) is checked by OtaAp: it owns the rules for its network.
+  uint32_t raw = (uint32_t)ip;
+  if (raw == 0) {
+    Log::out("ERR ip: 0.0.0.0 is not allowed");
+    return;
+  }
+
+  sendEvent(EventType_t::OtaApStart, (int32_t)raw);
 }
 
 void Console::cmdLogDump(uint8_t argc, char* argv[]) {

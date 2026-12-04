@@ -58,9 +58,9 @@ Drivers have one folder per device class. In a folder, the file named after the 
 | `SensorSetup` | service | brings the module to the wanted params with few writes: `sens/applied` record, `calibrated` flag |
 | `SelfTest` | service | POST table, returns the bit mask |
 | `Link` | service | builds frames from `proto/`, `SEQ`, CAD and back-off, ALERT repeats, TX timeout, own task |
-| `Ota` | service | takes a byte stream: header checks, write to the free slot, SHA-256, switch |
+| `Ota` | service | takes a byte stream: header checks, write to the free slot, SHA-256, switch; at boot: `ota_pending` and rollback detection, confirm / roll back |
 | `OtaAp` | service | SoftAP + web server with the upload page, 5 min timeout, feeds `Ota` |
-| `BootInfo` | service | reset reason, boot counter, device id, `ota_pending` and rollback detection |
+| `BootInfo` | service | reset reason, boot counter, device id |
 | `EventBus` | app | owns the event queue, `post()` from other tasks, drop counter. Services get the raw `queue()` |
 | `PresenceReporter` | app | `report` timer, `PresenceStats`, REPORT; pause / resume for calibration |
 | `HealthMonitor` | app | `check` timer, POST and fault masks, sensor monitoring, HEALTH, ALERTs about faults |
@@ -92,7 +92,7 @@ Drivers have one folder per device class. In a folder, the file named after the 
  [link] ──────────────────── TxDone / TxFailed ──┼► events ► [app] ─┤
  ConfigStore.set() ───────── ConfigChanged ──────┤        ├──► sensor.apply(params)
  [console] ───────────────── Cmd ────────────────┤        └──► Ota / OtaAp
- [ota_ap] ────────────────── OtaDone / OtaFailed ┘
+ [ota_ap] ────────────────── OtaDone ────────────┘
 
  anybody ─ LOG_x() ─► ring ─► [log] ─► Serial
 ```
@@ -119,7 +119,7 @@ The device state is split between the app modules. Each module owns its part. Al
 | `HealthMonitor` | `lastFrameMs`, `sensorLost` | sensor monitoring; `SENSOR_LOST` / `SENSOR_OK` once, on change |
 | `HealthMonitor` | `postMask`, `faultMask`, `lastHealthMs`, TX counters | HEALTH and ALERT |
 | `App` | `AppSettings` | the settings now, to see what changed |
-| later (stage 8) | `pendingVerify`, `gotFrame`, `gotTxDone` | OTA verify |
+| `OtaVerifier` | `pending`, `postOk`, `gotFrame`, `gotTxDone`, verify timer | confirm a new image or roll it back |
 
 ### Timers
 
@@ -129,7 +129,7 @@ The device state is split between the app modules. Each module owns its part. Al
 |---|---|---|
 | `report` (`report_period_s`) | only while somebody is present, and one more period after | `stats.finish()`; sends REPORT if `seenInPeriod`; stops when a full period had no presence and nobody is `presentNow`; a frame older than `sensor_lost_s` → `SENSOR_LOST` |
 | `check` (`check_period_s`) | always | sensor alive (a fresh frame within 2 s)? HEALTH when `health_period_min` is due |
-| `ota_verify` (60 s, one shot) | only when the image is `PENDING_VERIFY` | deadline for `mark_valid`, else roll back |
+| `ota_verify` (60 s, auto reload) | only when the image is `PENDING_VERIFY`, until confirmed | deadline for `mark_valid`, else roll back. Auto reload: an event dropped on a full queue comes again |
 
 When nobody is present, only `check` runs. This is what makes phase 2 possible: the board can sleep until the nearest active timer.
 
@@ -141,19 +141,21 @@ When nobody is present, only `check` runs. This is what makes phase 2 possible: 
 | `PresencePin` | log (phase 2: sleep decisions) |
 | `report` timer | see [Timers](#timers) |
 | `check` timer | see [Timers](#timers) |
-| `ota_verify` timer | not valid yet → `esp_ota_mark_app_invalid_rollback_and_reboot()` |
+| `ota_verify` timer | not confirmed yet → `ota.rollback()` (reboot into the old image) |
+| `SensorFrame` / `TxDone` (while verifying) | `OtaVerifier` notes it; all three in (POST critical OK, frame, TxDone) → `ota.confirm()`, clear `FAULT_OTA_PENDING` |
 | `TxDone` / `TxFailed` | counters, `faultMask` radio bit, `gotTxDone` |
 | `SensorCalib` | counts as "sensor alive"; `Done` → `sensor.apply(params)` → save `applied` with `calibrated`; `Failed` → log |
 | `ConfigChanged` | apply: periods → timers, `tx_power_dbm` → link, sensor params → `sensor.apply()`, `log_level` → log |
-| `Cmd` | `self-test` → POST again + HEALTH; `ota ap [ip]` → `OtaAp.start(ip)`; `sensor calib` → `sensor.calibrate()` |
-| `OtaDone` / `OtaFailed` | log; `OtaDone` → reboot |
+| `Cmd` | `self-test` → POST again + HEALTH; `sensor calib` → `sensor.calibrate()` |
+| `OtaApStart` (`ota ap [ip]`) | `OtaAp.start(ip)`; refused while a new image waits for its confirm (the other slot is the way back) |
+| `OtaDone` | log, reboot. A failed upload has no event: `OtaAp` logs the reason, no ALERT (the user is at the console) |
 
 ### Start-up
 
 ```
  1. Log.begin()                    ring + log task; from now on everything is logged
- 2. NvsStore.begin(), BootInfo.begin()   reset reason, boot_count++, dev_id (NVS, else from the MAC);
-                                   stage 8: ota_pending → maybe OTA_ROLLBACK
+ 2. NvsStore.begin(), BootInfo.begin()   reset reason, boot_count++, dev_id (NVS, else from the MAC),
+                                   ota.checkBoot(): slot state + ota_pending → Normal / Verifying / RolledBack
  3. ConfigStore.load()             read blob, migrate, validate (bad data → defaults + POST bit)
  4. Watchdog, event queue
  5. Drivers begin                  Sx1276Radio.begin() (3 tries), Battery.begin(), Ld2410s.begin() (version, minimal mode)
@@ -161,7 +163,7 @@ When nobody is present, only `check` runs. This is what makes phase 2 possible: 
  7. Tasks link / app / console
  8. vTaskDelete(nullptr)
  ── app at start: sensor sync (`sens/applied` → `sensor.apply()` if different); HEALTH at once;
-    ALERT if a critical POST bit is set (stage 8: or after a rollback); check timer on
+    ALERT if a critical POST bit is set; check timer on
 ```
 
 ## Sensor driver
@@ -383,12 +385,14 @@ A post-build script (`bin/make_ota.py`) makes `firmware.ota` = header + `firmwar
  6    1     HDR_VER  1
  7    1     reserved
  8    16    HW_ID    "TTGO-LORA32-V21" (zero padded)
- 24   16    FW_VER   "0.3.0" (zero padded)
+ 24   16    FW_VER   FW_VERSION without "-g<hash>": "v0.1.0-28-dirty" (zero padded)
  40   4     GIT      first 8 hex chars of the git hash, u32 LE
  44   4     SIZE     image size, u32 LE
  48   32    SHA256   of the image
  80   …     IMAGE
 ```
+
+`HW_ID` comes from `OTA_HW_ID` in `include/config.h`. The script prints the header bytes after each build.
 
 ### Service and transport
 
@@ -396,8 +400,10 @@ A post-build script (`bin/make_ota.py`) makes `firmware.ota` = header + `firmwar
 
 1. Read the header. Check `MAGIC`, `HDR_VER`, `HW_ID`, `SIZE` ≤ slot size. Any fail → `ERR` and **the slot is not touched**.
 2. `esp_ota_begin()` on the free slot, write the image, count SHA-256 on the fly.
-3. SHA-256 matches and `esp_ota_end()` is OK → `esp_ota_set_boot_partition()`.
-4. Save `ota_pending = {new git, old git}` in NVS, reboot.
+3. SHA-256 matches and `esp_ota_end()` is OK → save `ota_pending = new git` in NVS.
+4. `esp_ota_set_boot_partition()` (fail → clear `ota_pending`), reboot.
+
+The record is saved before the switch: then a lost save cannot hide a rollback.
 
 `OtaAp` is the first transport: `ota ap [ip]` starts a SoftAP `PRS-<serial>-OTA` without a password, `WiFi.softAPConfig(ip, ip, 255.255.255.0)`, and a `WebServer` with one page. The HTML page is a string constant in the firmware, not a file system: app OTA writes only the app slot, so a page in a file system would drift away from the code that serves it. No captive portal. The AP turns off after 5 min without an upload.
 
@@ -409,7 +415,10 @@ A UART transport can be added later with no change in `Ota`.
 - The new image calls `esp_ota_mark_app_valid_cancel_rollback()` only when: POST critical blocks are OK, a sensor frame came, a `TxDone` came.
 - The `ota_verify` timer (60 s) rolls back if this does not happen. ESP-IDF has no such timer: the bootloader only rolls back when a pending image reboots.
 - A hang without a reboot never rolls back. The task watchdog turns a hang into a reboot, and the reboot into a rollback.
-- After a rollback, the old image sees `ota_pending` with another git hash → ALERT `OTA_ROLLBACK`, ERROR in the log, clear `ota_pending`.
+- `Verifying` comes from the slot state (`PENDING_VERIFY`) alone.
+- After a rollback, the old image sees `ota_pending` and an invalid slot (`esp_ota_get_last_invalid_partition()`) → ERROR in the log with the git from the record, clear `ota_pending`. No ALERT: an update is done at the serial console. `ota_pending` without an invalid slot (a lost clear, a USB flash) → clear.
+- Why NVS and not the slot state alone: the slot stays invalid until the next update (every boot would report it again), and it does not hold our git hash.
+- Why NVS and not `RTC_NOINIT_ATTR`: RTC memory is lost on a power loss in the verify window, and its address can differ between two builds.
 - An image flashed over USB is not `PENDING_VERIFY`, so `mark_valid` does nothing for it.
 
 Checked in the installed framework: `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`, and `initArduino()` calls the weak hooks `verifyRollbackLater()` and `verifyOta()`.
@@ -445,7 +454,7 @@ The HLK-LD2410S library is still in `lib_deps` for now. It goes away with our ow
 | `BUILD_DEV` | `0` when `build_type = release`, else `1` |
 
 - The file is written only when its content changed, so a build without changes stays incremental. The content changes when you switch between `dev` and `prod`, so this causes a full rebuild.
-- Stage 8 adds `FW_GIT_HASH_U32` for the OTA header.
+- `bin/make_ota.py` reads `FW_VERSION` and `GIT_HASH` from this file, so the package always matches the image. `GIT` is counted like `BootInfo::fwGit()`.
 - "Dirty" means changes in this project folder only (`git status --porcelain -- .`).
 
 `bin/make_ota.py` (post script) makes `firmware.ota` next to `firmware.bin`.
@@ -504,7 +513,7 @@ Each stage ends with a check on the board.
 | 5 ✅ | `Sx1276Radio` + `Link` + `proto/packet` + `bin/decode.py` | the hex in the log and the `decode.py` output agree; SEQ goes on after a reboot; `tx_power_dbm` applied; a burst in the SDR every 10 s (**not checked yet**) |
 | 6 ✅ | `SelfTest` + `BootInfo` + HEALTH + `check` timer + `SENSOR_LOST`; `App` split into `PresenceReporter` + `HealthMonitor` + `EventBus` | POST mask in the log and in HEALTH; **5B:** sensor disconnected → ALERT over the radio. Open: USB without a battery reads 4.1–4.3 V, so "no battery" is not detected (shows as 95–100 %), see `AdcBattery` |
 | 7 ✅ | Config v2 (`log_level` + sensor fields at the end) + migration | `config ver 1` → reboot → `cfg migrated 1 -> 2`, old values in place |
-| 8 | `bin/make_ota.py` + `Ota` + `OtaAp` + verify/rollback | update through the page; a broken image on purpose → rollback in 60 s + ALERT `OTA_ROLLBACK` |
+| 8 | `bin/make_ota.py` + `Ota` + `OtaAp` + verify/rollback | update through the page; a broken image on purpose → rollback in 60 s + ERROR in the log after the reboot |
 | 9 | Documents: real hex in PROTOCOL.md, measured current in README.md | — |
 | — | Phase 2: light sleep, watchdog supervisor | later |
 

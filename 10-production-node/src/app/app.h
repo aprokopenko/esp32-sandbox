@@ -7,9 +7,11 @@
 #include "services/config_store.h"
 #include "services/sensor_setup.h"
 #include "services/link.h"
+#include "services/ota_ap.h"
 #include "event_bus.h"
 #include "presence_reporter.h"
 #include "health_monitor.h"
+#include "ota_verifier.h"
 
 namespace app {
 
@@ -29,7 +31,9 @@ struct AppSettings {
 // The event loop. Own task: waits on the queue, one event at a time, and routes it to the modules:
 //   PresenceReporter  presence periods, report timer, REPORT
 //   HealthMonitor     POST / fault masks, sensor monitoring, check timer, HEALTH, ALERTs
-// App itself keeps: settings (ConfigChanged -> each module), commands, sensor params and calibration.
+//   OtaVerifier       confirm or roll back a new image, verify timer
+// App itself keeps: settings (ConfigChanged -> each module), commands, sensor params and calibration,
+// the OTA AP start and the reboot after an update.
 // All modules run in this task: they own their state, no locks. They do not know each other:
 // every link between them is in process().
 // app decides WHEN the sensor params are written; SensorSetup decides IF a write is needed.
@@ -37,7 +41,8 @@ class App {
 public:
   // Sets the sensor callbacks: build it before sensor.begin().
   App(drivers::PresenceSensor &sensor, services::ConfigStore &config, services::SensorSetup &sensorSetup,
-      services::Link &link, PresenceReporter &reporter, HealthMonitor &health, EventBus &bus);
+      services::Link &link, services::OtaAp &otaAp, PresenceReporter &reporter, HealthMonitor &health,
+      OtaVerifier &verifier, EventBus &bus);
 
   // After link.begin() and selfTest.scan(): the task sends HEALTH with the POST result at once.
   bool begin();
@@ -48,13 +53,17 @@ private:
   static constexpr uint8_t TASK_CORE = 1;
   // Max wait on the queue: the task must feed the TWDT also when no events come (sensor silent).
   static constexpr uint32_t QUEUE_WAIT_MS = 1000;
+  // Before the reboot after an update: the log task prints, the browser gets the answer.
+  static constexpr uint32_t OTA_REBOOT_DELAY_MS = 500;
 
   drivers::PresenceSensor &_sensor;
   services::ConfigStore &_config;
   services::SensorSetup &_sensorSetup;
   services::Link &_link;
+  services::OtaAp &_otaAp;
   PresenceReporter &_reporter;
   HealthMonitor &_health;
+  OtaVerifier &_verifier;
   EventBus &_bus;
   TaskHandle_t _task = nullptr;
   AppSettings _settings;
@@ -65,6 +74,10 @@ private:
 
   void onSensorCalib(const Event &e);
   void onCmd(const Event &e);
+  // Not while a new image waits for its confirm: the other slot is the way back.
+  void onOtaApStart(const Event &e);
+  // The boot slot is switched: a short pause for the log and the HTTP answer, then reboot.
+  void onOtaDone(const Event &e);
   // Compares all settings with the old ones: the event does not say which field changed after a reset.
   void onConfigChanged(const Event &e);
 

@@ -12,6 +12,9 @@ enum class EventType_t {
   ConfigChanged,  // val = index in ConfigStore::FIELDS, or ConfigStore::CFG_ALL after reset
   TxDone,       // val = proto::MsgType << 16 | seq
   TxFailed,     // val = proto::MsgType << 16 | services::LinkTxRc
+  OtaApStart,   // val = IPv4 address (uint32_t(IPAddress)): too big for a Cmd arg
+  OtaDone,      // val = git of the new image; the boot slot is switched, app reboots
+  OtaVerifyTimer,  // val = 0
 };
 
 // Commands from the console. app executes them and answers with Log::out().

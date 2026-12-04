@@ -173,7 +173,7 @@ Details about the sensor: [docs/LD2410S.md](docs/LD2410S.md).
 3. Connect the laptop or phone to the Wi-Fi network `PRS-<serial>-OTA`. It has no password.
 4. Open `http://192.168.4.1` (or the address from step 2), choose `firmware.ota`, upload.
 5. The node checks the package header (board, size), writes the image to the free slot, checks the SHA-256 and reboots.
-6. The new image must pass the self-test, get a sensor frame and send one radio frame in 60 s. If it does not, the node goes back to the old image and sends ALERT `OTA_ROLLBACK`.
+6. The new image must pass the self-test, get a sensor frame and send one radio frame in 60 s. If it does not, the node goes back to the old image and writes an ERROR with the failed git hash to the log.
 7. Check the result with `version`.
 
 The access point turns off after 5 min without an upload.

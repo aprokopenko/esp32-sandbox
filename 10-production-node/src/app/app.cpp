@@ -23,9 +23,10 @@ namespace {
 }  // namespace
 
 App::App(drivers::PresenceSensor &sensor, services::ConfigStore &config, services::SensorSetup &sensorSetup,
-         services::Link &link, PresenceReporter &reporter, HealthMonitor &health, EventBus &bus)
-  : _sensor(sensor), _config(config), _sensorSetup(sensorSetup), _link(link), _reporter(reporter),
-    _health(health), _bus(bus) {
+         services::Link &link, services::OtaAp &otaAp, PresenceReporter &reporter, HealthMonitor &health,
+         OtaVerifier &verifier, EventBus &bus)
+  : _sensor(sensor), _config(config), _sensorSetup(sensorSetup), _link(link), _otaAp(otaAp),
+    _reporter(reporter), _health(health), _verifier(verifier), _bus(bus) {
   // Both run in the sensor task: only copy into the queue.
   _sensor.onFrame([this](const drivers::SensorFrame &f) {
     _bus.post(EventType_t::SensorFrame, f.t_ms, ((int32_t)f.present << 16) | f.dist_cm);
@@ -46,6 +47,9 @@ bool App::begin() {
   if (!_health.begin(healthFrom(_settings))) {
     return false;
   }
+  if (!_verifier.begin()) {
+    return false;
+  }
 
   BaseType_t status = xTaskCreatePinnedToCore(taskEntry, "app", TASK_STACK, this, TASK_PRIO, &_task, TASK_CORE);
   if (status != pdPASS) {
@@ -64,6 +68,7 @@ void App::task() {
 
   _sensorSetup.apply(_settings.sensor);  // logs itself
   _health.start(millis());
+  _verifier.start(_health.postMask());
 
   uint32_t lastDropped = 0;
   Event e;
@@ -86,6 +91,9 @@ void App::process(const Event &e) {
     case EventType_t::SensorFrame:
       _health.onSensorAlive(e.t_ms);
       _reporter.onFrame(e.t_ms, (e.val >> 16) & 0x1, e.val & 0xFFFF);
+      if (_verifier.onSensorFrame()) {
+        _health.otaConfirmed();
+      }
       break;
 
     case EventType_t::SensorCalib:
@@ -113,10 +121,25 @@ void App::process(const Event &e) {
     case EventType_t::TxDone:
       _health.onTxDone();
       LOG_T(TAG, "tx done: type %u seq %u", (unsigned)((e.val >> 16) & 0xFF), (unsigned)(e.val & 0xFFFF));
+      if (_verifier.onTxDone()) {
+        _health.otaConfirmed();
+      }
       break;
 
     case EventType_t::TxFailed:
       _health.onTxFailed(static_cast<services::LinkTxRc>(e.val & 0xFF));
+      break;
+
+    case EventType_t::OtaApStart:
+      onOtaApStart(e);
+      break;
+
+    case EventType_t::OtaDone:
+      onOtaDone(e);
+      break;
+
+    case EventType_t::OtaVerifyTimer:
+      _verifier.onTimer();
       break;
 
     default:
@@ -194,6 +217,38 @@ void App::onCmd(const Event &e) {
       Log::out("ERR unknown cmd %u", (unsigned)id);
       break;
   }
+}
+
+void App::onOtaApStart(const Event &e) {
+  if (_verifier.pending()) {
+    Log::out("ERR new image not confirmed yet, try again in a minute");
+    return;
+  }
+
+  IPAddress ip((uint32_t)e.val);
+  switch (_otaAp.start(ip)) {
+    case services::OtaApStartRc::Ok:
+      Log::out("OK AP %s, open http://%s", _otaAp.ssid(), ip.toString().c_str());
+      break;
+    case services::OtaApStartRc::AlreadyOn:
+      Log::out("OK AP %s already on, timeout restarted", _otaAp.ssid());
+      break;
+    case services::OtaApStartRc::BadIp:
+      Log::out("ERR ip: %s is not a host address", ip.toString().c_str());
+      break;
+    case services::OtaApStartRc::WifiError:
+      Log::out("ERR Wi-Fi AP did not start, see log");
+      break;
+    case services::OtaApStartRc::TaskError:
+      Log::out("ERR no memory for the AP task");
+      break;
+  }
+}
+
+void App::onOtaDone(const Event &e) {
+  LOG_I(TAG, "update done: image %08lx, reboot", (unsigned long)(uint32_t)e.val);
+  vTaskDelay(pdMS_TO_TICKS(OTA_REBOOT_DELAY_MS));
+  esp_restart();
 }
 
 void App::onConfigChanged(const Event &e) {

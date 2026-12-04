@@ -2,26 +2,33 @@
 #include <stdint.h>
 #include <esp_system.h>  // esp_reset_reason_t
 #include "drivers/storage/blob_store.h"
+#include "ota.h"
 
 namespace services {
 
-// Facts about this boot and this device: reset reason, boot counter, device id, firmware hash.
-// Read once in begin(), then read-only: safe to read from any task.
+// Facts about this boot and this device: reset reason, boot counter, device id, firmware hash,
+// update state. Read once in begin(), then read-only: safe to read from any task.
+// One place for the boot output: the boot log line and `version`.
 // Its NVS keys are not touched by `config reset`.
 class BootInfo {
 public:
-  explicit BootInfo(drivers::BlobStore &store);
+  // ota: only ota.checkBoot() and its read-only state. The record format stays in Ota.
+  BootInfo(drivers::BlobStore &store, Ota &ota);
 
   // In setup() right after nvs.begin(), before Link (it needs devId()).
   // A failed save of the counter: WARN, the counter in RAM still counts this boot.
   // dev_id: from NVS; not there -> 2 low bytes of the MAC, saved. So the id stays the same
   // also when the board is changed and the NVS is copied, and it can be set by hand.
-  // WARN in the log when the reset reason is a crash.
+  // Log: one line, INFO (WARN when the reset reason is a crash). The update state not Normal:
+  // a second line, WARN for Verifying, ERROR for RolledBack (with the failed git).
   void begin();
 
   esp_reset_reason_t resetReason() const { return _resetReason; }
   uint16_t bootCount() const { return _bootCount; }
   uint16_t devId() const { return _devId; }
+  // The update state at boot (Ota::bootState()), for `version`.
+  OtaBootState otaState() const { return _ota.bootState(); }
+  uint32_t otaFailedGit() const { return _ota.failedGit(); }
 
   // "poweron", "panic", "task_wdt", ... For the log and `version`.
   static const char *reasonName(esp_reset_reason_t reason);
@@ -40,6 +47,7 @@ private:
   static constexpr const char *KEY_DEV_ID = "dev_id";
 
   drivers::BlobStore &_store;
+  Ota &_ota;
   esp_reset_reason_t _resetReason = ESP_RST_UNKNOWN;
   uint16_t _bootCount = 0;
   uint16_t _devId = 0;
